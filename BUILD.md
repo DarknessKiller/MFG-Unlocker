@@ -230,3 +230,19 @@ build/linux/MFGUnlocker.dll`; exports, imports, delay imports and resource ident
 Set `MFG_CACHE`, `MFG_RELEASE_ZIP`, `MFG_INPUTS_DIR`, `MFG_BUILD_DIR`, `MFG_XWIN`, `MFG_TEST_BUILD_DIR` or
 `MFG_WINEPREFIX` to move the other paths. After a change to `tools/linux/toolchain.cmake`, delete `build/linux` and
 `build/linux-tests`: CMake keeps the flags from the first configure.
+
+
+## Proton nvcuda.dll patcher
+
+MFGUnlocker's adapter verification still loads `nvcuda.dll` and needs a LUID, compute capability and
+stub CUDA module entry points. Proton's stub lacks them, so `tools/linux/patch-proton-nvcuda.py` installs the
+bundled lite `tools/linux/nvcuda.dll` into Proton builds and keeps the original as `nvcuda.dll.proton-stub`.
+
+```sh
+tools/linux/patch-proton-nvcuda.py --list
+tools/linux/patch-proton-nvcuda.py --all
+tools/linux/patch-proton-nvcuda.py --proton "$HOME/.local/share/Steam/compatibilitytools.d/GE-Proton11-20"
+tools/linux/patch-proton-nvcuda.py --all --undo
+```
+
+Proton updates replace `nvcuda.dll`, so run `--all` again after updating. Pass `--dll PATH` to use another DLL.
