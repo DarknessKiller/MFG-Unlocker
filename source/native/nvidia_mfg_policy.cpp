@@ -121,6 +121,10 @@ ProfileQuery IdentifyExecutable(const wchar_t* executablePath)
     ProfileQuery result{};
     if (!executablePath || !*executablePath)
         return result;
+    // Wine provides DXVK-NVAPI, which has no driver profile store and whose
+    // Initialize calls DXGI; skip it to avoid the dxgi proxy's InitOnce deadlock.
+    if (optiscaler_host::RunningUnderWine())
+        return result;
 
     HMODULE nvapi = LoadLibraryExW(L"nvapi64.dll", nullptr,
         LOAD_LIBRARY_SEARCH_SYSTEM32);

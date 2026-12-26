@@ -12320,7 +12320,8 @@ DWORD WINAPI PatchWorker(void* context)
     }
 
     Log(L"Patch worker started for PID %lu", static_cast<unsigned long>(pid));
-    LogAmpereArchitectureDetection(ampere_provider_arch::DetectAndArm());
+    if (!optiscaler_host::RunningUnderWine())
+        LogAmpereArchitectureDetection(ampere_provider_arch::DetectAndArm());
     Log(L"Diagnostics reused per executable: log=%s status=%s processBirth=%llu executable=%s",
         logPath.c_str(),gStatusPath.c_str(),static_cast<unsigned long long>(diagnostic_paths::ProcessBirth()),executablePath.c_str());
     const mod_folder::State& modFolder = mod_folder::Current();
