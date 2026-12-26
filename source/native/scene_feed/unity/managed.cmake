@@ -2,6 +2,16 @@
 # leave this target's generated directory. No game SDK or runtime compiler.
 set(_urp_src "${CMAKE_CURRENT_LIST_DIR}")
 set(_urp_dir "${CMAKE_CURRENT_BINARY_DIR}/generated/scene_feed_urp")
+if(MFG_PREGENERATED_INPUTS)
+    file(MAKE_DIRECTORY "${_urp_dir}")
+    configure_file("${MFG_PREGENERATED_INPUTS}/scene_feed_urp/urp_payload.h" "${_urp_dir}/urp_payload.h" COPYONLY)
+    if(TARGET MfgSingleObjects)
+        add_custom_target(SceneFeedUrp DEPENDS "${_urp_dir}/urp_payload.h")
+        add_dependencies(MfgSingleObjects SceneFeedUrp)
+        target_compile_definitions(MfgSingleObjects PRIVATE SCENEFEED_URP_PAYLOAD=1)
+    endif()
+    return()
+endif()
 file(TO_CMAKE_PATH "$ENV{SystemRoot}/Microsoft.NET/Framework64/v4.0.30319" _clr)
 set(_csc "${_clr}/csc.exe")
 set(_inputs "${_csc}" "${_clr}/mscorlib.dll" "${_urp_src}/build_urp.py"

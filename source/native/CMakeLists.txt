@@ -43,6 +43,8 @@ if(MFG_UNLOCK_OUTPUT_PULL_MASK_OCCUPANCY AND NOT MFG_UNLOCK_OUTPUT_PULL_MASK_ONL
 endif()
 set(IMGUI_ROOT "" CACHE PATH
     "Path to the Dear ImGui source tree used by that ReShade version")
+set(MFG_PREGENERATED_INPUTS "" CACHE PATH
+    "Linux build (tools/linux/build.sh): directory holding the shader and program outputs that only Windows tools can generate")
 
 include(ampere_native_cache.cmake)
 if(NOT MFG_AMPERE_EMBEDDED_KERNELS)
@@ -103,7 +105,7 @@ if(MFG_UNLOCK_BUILD_SINGLE_MODULE)
 
     find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
     set(GLSLANG_VALIDATOR "" CACHE FILEPATH "glslangValidator.exe from Vulkan SDK 1.2.176.1")
-    if(NOT EXISTS "${GLSLANG_VALIDATOR}")
+    if(NOT MFG_PREGENERATED_INPUTS AND NOT EXISTS "${GLSLANG_VALIDATOR}")
         message(FATAL_ERROR "Set GLSLANG_VALIDATOR to the pinned Vulkan shader compiler")
     endif()
     set(MFG_GENERATED "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -117,9 +119,17 @@ if(MFG_UNLOCK_BUILD_SINGLE_MODULE)
     configure_file(rtx_hair/instance_patch_source.h.in "${MFG_GENERATED}/rtxhair_instance_patch_source.h" @ONLY)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS rtx_hair/dots_converter.hlsl rtx_hair/converter_source.h.in
         rtx_hair/instance_patch.hlsl rtx_hair/instance_patch_source.h.in)
-    execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/generate_build_inputs.py"
-        --output "${MFG_GENERATED}" --imgui "${IMGUI_ROOT}" --glslang "${GLSLANG_VALIDATOR}"
-        COMMAND_ERROR_IS_FATAL ANY)
+    if(MFG_PREGENERATED_INPUTS)
+        get_filename_component(MFG_LINUX_TOOLS "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/linux" ABSOLUTE)
+        execute_process(COMMAND "${Python3_EXECUTABLE}" "${MFG_LINUX_TOOLS}/generate_build_inputs.py"
+            --output "${MFG_GENERATED}" --imgui "${IMGUI_ROOT}" --glslang "${MFG_PREGENERATED_INPUTS}"
+            COMMAND_ERROR_IS_FATAL ANY)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${MFG_LINUX_TOOLS}/generate_build_inputs.py")
+    else()
+        execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/generate_build_inputs.py"
+            --output "${MFG_GENERATED}" --imgui "${IMGUI_ROOT}" --glslang "${GLSLANG_VALIDATOR}"
+            COMMAND_ERROR_IS_FATAL ANY)
+    endif()
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
         generate_build_inputs.py proxy_exports.txt generated_sha256.json ui_color.frag
         "${IMGUI_ROOT}/backends/imgui_impl_dx12.cpp" "${IMGUI_ROOT}/backends/imgui_impl_dx11.cpp" "${GLSLANG_VALIDATOR}")
@@ -131,16 +141,21 @@ if(MFG_UNLOCK_BUILD_SINGLE_MODULE)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS generate_locale.py ${MFG_LOCALE_CATALOGS})
     # vkdlss5.1: the DLSS 5 Vulkan stage's passes, dlss5.cpp's own HLSL compiled to SPIR-V by the Vulkan SDK
     # 1.4.363.0 dxc (the Windows SDK dxc has no SPIR-V code generation); the generator pins its version and outputs.
-    set(DLSS5_VK_DXC "" CACHE FILEPATH "Vulkan SDK 1.4.363.0 Bin/dxc.exe for the DLSS 5 Vulkan passes")
-    if(NOT EXISTS "${DLSS5_VK_DXC}")
-        message(FATAL_ERROR "Set DLSS5_VK_DXC to the pinned Vulkan SDK 1.4.363.0 dxc.exe")
+    if(MFG_PREGENERATED_INPUTS)
+        configure_file("${MFG_PREGENERATED_INPUTS}/dlss5_vk_spirv.h" "${MFG_GENERATED}/dlss5_vk_spirv.h" COPYONLY)
+        configure_file("${MFG_PREGENERATED_INPUTS}/dlss5_vk_spirv.rc.in" "${MFG_GENERATED}/dlss5_vk_spirv.rc" @ONLY)
+    else()
+        set(DLSS5_VK_DXC "" CACHE FILEPATH "Vulkan SDK 1.4.363.0 Bin/dxc.exe for the DLSS 5 Vulkan passes")
+        if(NOT EXISTS "${DLSS5_VK_DXC}")
+            message(FATAL_ERROR "Set DLSS5_VK_DXC to the pinned Vulkan SDK 1.4.363.0 dxc.exe")
+        endif()
+        get_filename_component(DLSS5_VK_BIN "${DLSS5_VK_DXC}" DIRECTORY)
+        execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/generate_dlss5_vk_shaders.py"
+            --dxc "${DLSS5_VK_DXC}" --spirv-val "${DLSS5_VK_BIN}/spirv-val.exe"
+            --source "${CMAKE_CURRENT_SOURCE_DIR}" --output "${MFG_GENERATED}"
+            COMMAND_ERROR_IS_FATAL ANY)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS generate_dlss5_vk_shaders.py dlss5.cpp)
     endif()
-    get_filename_component(DLSS5_VK_BIN "${DLSS5_VK_DXC}" DIRECTORY)
-    execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/generate_dlss5_vk_shaders.py"
-        --dxc "${DLSS5_VK_DXC}" --spirv-val "${DLSS5_VK_BIN}/spirv-val.exe"
-        --source "${CMAKE_CURRENT_SOURCE_DIR}" --output "${MFG_GENERATED}"
-        COMMAND_ERROR_IS_FATAL ANY)
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS generate_dlss5_vk_shaders.py dlss5.cpp)
     include_directories("${MFG_GENERATED}")
     # Every generated payload list is a payload group (embedded_payload.cmake): each payload its own uncompressed
     # resource at its own id (V1.7.2 nolzma.1; slim.1 had packed them as LZMA). Slots: 0 ampere_kernels
@@ -160,35 +175,49 @@ if(MFG_UNLOCK_BUILD_SINGLE_MODULE)
         file(GLOB XESS_PROGRAM_INPUTS CONFIGURE_DEPENDS "${XESS_PROGRAMS_ROOT}/programs/*")
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
             xess/generate_xess_programs.py ${XESS_PROGRAM_INPUTS})
-        # splat.1: RTXMFG's own XeFG shaders, compiled by the generator's pinned Windows SDK dxc
-        # (the SDK selected by -A x64,version=...); the generator pins the dxc version and outputs.
-        get_filename_component(MFG_WINDOWS_KITS
-            "[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows Kits\\Installed Roots;KitsRoot10]" ABSOLUTE)
-        set(MFG_DXC "${MFG_WINDOWS_KITS}/bin/${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}/x64/dxc.exe")
-        if(NOT CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION OR NOT EXISTS "${MFG_DXC}")
-            message(FATAL_ERROR "XeFG shaders need dxc.exe from the selected Windows SDK: ${MFG_DXC}")
+        if(MFG_PREGENERATED_INPUTS)
+            configure_file("${MFG_PREGENERATED_INPUTS}/embedded_xess_shaders.generated.h"
+                "${MFG_GENERATED}/embedded_xess_shaders.generated.h" COPYONLY)
+            configure_file("${MFG_PREGENERATED_INPUTS}/embedded_xess_shaders.rc.in"
+                "${MFG_GENERATED}/embedded_xess_shaders.rc" @ONLY)
+        else()
+            # splat.1: RTXMFG's own XeFG shaders, compiled by the generator's pinned Windows SDK dxc
+            # (the SDK selected by -A x64,version=...); the generator pins the dxc version and outputs.
+            get_filename_component(MFG_WINDOWS_KITS
+                "[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows Kits\\Installed Roots;KitsRoot10]" ABSOLUTE)
+            set(MFG_DXC "${MFG_WINDOWS_KITS}/bin/${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}/x64/dxc.exe")
+            if(NOT CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION OR NOT EXISTS "${MFG_DXC}")
+                message(FATAL_ERROR "XeFG shaders need dxc.exe from the selected Windows SDK: ${MFG_DXC}")
+            endif()
+            execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/xess/generate_xess_shaders.py"
+                --dxc "${MFG_DXC}" --source "${CMAKE_CURRENT_SOURCE_DIR}" --output "${MFG_GENERATED}"
+                COMMAND_ERROR_IS_FATAL ANY)
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+                xess/generate_xess_shaders.py xess/port/splat_motion_aware.hlsl xess/port/unet_conv.hlsl)
         endif()
-        execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/xess/generate_xess_shaders.py"
-            --dxc "${MFG_DXC}" --source "${CMAKE_CURRENT_SOURCE_DIR}" --output "${MFG_GENERATED}"
-            COMMAND_ERROR_IS_FATAL ANY)
-        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-            xess/generate_xess_shaders.py xess/port/splat_motion_aware.hlsl xess/port/unet_conv.hlsl)
-        # V1.5.1 tensorcore.1: the ported model's int8 layers as CUDA kernels (xess/cuda), compiled by the pinned
-        # CUDA Toolkit 13.2 nvcc in the build's MSVC toolset environment; the generator pins compiler and output.
-        set(MFG_CUDA_ROOT "" CACHE PATH "CUDA Toolkit 13.2 directory (bin/nvcc.exe) for the XeFG tensor-core kernels")
-        if(NOT EXISTS "${MFG_CUDA_ROOT}/bin/nvcc.exe")
-            message(FATAL_ERROR "Set MFG_CUDA_ROOT to the pinned CUDA Toolkit 13.2")
+        if(MFG_PREGENERATED_INPUTS)
+            configure_file("${MFG_PREGENERATED_INPUTS}/embedded_xefg_cuda.generated.h"
+                "${MFG_GENERATED}/embedded_xefg_cuda.generated.h" COPYONLY)
+            configure_file("${MFG_PREGENERATED_INPUTS}/embedded_xefg_cuda.rc.in"
+                "${MFG_GENERATED}/embedded_xefg_cuda.rc" @ONLY)
+        else()
+            # V1.5.1 tensorcore.1: the ported model's int8 layers as CUDA kernels (xess/cuda), compiled by the pinned
+            # CUDA Toolkit 13.2 nvcc in the build's MSVC toolset environment; the generator pins compiler and output.
+            set(MFG_CUDA_ROOT "" CACHE PATH "CUDA Toolkit 13.2 directory (bin/nvcc.exe) for the XeFG tensor-core kernels")
+            if(NOT EXISTS "${MFG_CUDA_ROOT}/bin/nvcc.exe")
+                message(FATAL_ERROR "Set MFG_CUDA_ROOT to the pinned CUDA Toolkit 13.2")
+            endif()
+            string(REGEX MATCH "VCToolsVersion=([0-9.]+)" MFG_VC_TOOLS_MATCH "${CMAKE_VS_GLOBALS}")
+            if(NOT CMAKE_MATCH_1 OR NOT CMAKE_GENERATOR_INSTANCE)
+                message(FATAL_ERROR "The XeFG tensor-core kernels need CMAKE_GENERATOR_INSTANCE and VCToolsVersion (build.ps1 sets both)")
+            endif()
+            execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/xess/cuda/generate_cuda_layers.py"
+                --nvcc "${MFG_CUDA_ROOT}/bin/nvcc.exe" --vcvars "${CMAKE_GENERATOR_INSTANCE}/VC/Auxiliary/Build/vcvars64.bat"
+                --vcvars-ver "${CMAKE_MATCH_1}" --source "${CMAKE_CURRENT_SOURCE_DIR}" --output "${MFG_GENERATED}"
+                COMMAND_ERROR_IS_FATAL ANY)
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+                xess/cuda/generate_cuda_layers.py xess/cuda/xefg_cuda_layers.cu xess/cuda/xefg_cuda_params.h)
         endif()
-        string(REGEX MATCH "VCToolsVersion=([0-9.]+)" MFG_VC_TOOLS_MATCH "${CMAKE_VS_GLOBALS}")
-        if(NOT CMAKE_MATCH_1 OR NOT CMAKE_GENERATOR_INSTANCE)
-            message(FATAL_ERROR "The XeFG tensor-core kernels need CMAKE_GENERATOR_INSTANCE and VCToolsVersion (build.ps1 sets both)")
-        endif()
-        execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/xess/cuda/generate_cuda_layers.py"
-            --nvcc "${MFG_CUDA_ROOT}/bin/nvcc.exe" --vcvars "${CMAKE_GENERATOR_INSTANCE}/VC/Auxiliary/Build/vcvars64.bat"
-            --vcvars-ver "${CMAKE_MATCH_1}" --source "${CMAKE_CURRENT_SOURCE_DIR}" --output "${MFG_GENERATED}"
-            COMMAND_ERROR_IS_FATAL ANY)
-        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-            xess/cuda/generate_cuda_layers.py xess/cuda/xefg_cuda_layers.cu xess/cuda/xefg_cuda_params.h)
         # beta.8: XeSS MFG under OptiScaler (no Reflex bridge or Intel native control); xemfgsa.1 (V1.7.0): XeMFG
         # standalone, RTXMFG as the D3D12 XeFG host (xess/d3d12_host.cpp).
         set(MFG_XESS_SOURCES
@@ -205,22 +234,33 @@ if(MFG_UNLOCK_BUILD_SINGLE_MODULE)
         # the module keeps its pinned Vulkan 1.2 headers.
         set(XVK_PROGRAMS_ROOT "" CACHE PATH "Directory with SHA256SUMS.txt and the xvk <dxil-sha256>.spv/.json program pairs")
         set(XVK_VULKAN_INCLUDE_DIR "" CACHE PATH "Vulkan SDK 1.4.363.0 include directory for the xvk layer")
-        if(NOT EXISTS "${XVK_PROGRAMS_ROOT}/SHA256SUMS.txt")
+        if(NOT MFG_PREGENERATED_INPUTS AND NOT EXISTS "${XVK_PROGRAMS_ROOT}/SHA256SUMS.txt")
             message(FATAL_ERROR "Set XVK_PROGRAMS_ROOT to the pinned xvk SPIR-V program set")
         endif()
         if(NOT EXISTS "${XVK_VULKAN_INCLUDE_DIR}/vulkan/vulkan_core.h")
             message(FATAL_ERROR "Set XVK_VULKAN_INCLUDE_DIR to the pinned Vulkan SDK 1.4.363.0 headers")
         endif()
-        execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/xess/vulkan/generate_xvk_programs.py"
-            --programs "${XVK_PROGRAMS_ROOT}" --output "${MFG_GENERATED}"
-            COMMAND_ERROR_IS_FATAL ANY)
-        execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/xess/vulkan/generate_vk_input_shaders.py"
-            --glslang "${GLSLANG_VALIDATOR}" --source "${CMAKE_CURRENT_SOURCE_DIR}" --output "${MFG_GENERATED}"
-            COMMAND_ERROR_IS_FATAL ANY)
-        # vkhair.4: universal hair's Vulkan converter and instance patch (rtx_hair/vk_dots_builder), pinned like the input copy.
-        execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/rtx_hair/generate_vk_hair_shaders.py"
-            --glslang "${GLSLANG_VALIDATOR}" --source "${CMAKE_CURRENT_SOURCE_DIR}" --output "${MFG_GENERATED}"
-            COMMAND_ERROR_IS_FATAL ANY)
+        if(MFG_PREGENERATED_INPUTS)
+            configure_file("${MFG_PREGENERATED_INPUTS}/embedded_xvk_programs.generated.h"
+                "${MFG_GENERATED}/embedded_xvk_programs.generated.h" COPYONLY)
+            configure_file("${MFG_PREGENERATED_INPUTS}/embedded_xvk_programs.rc.in"
+                "${MFG_GENERATED}/embedded_xvk_programs.rc" @ONLY)
+            configure_file("${MFG_PREGENERATED_INPUTS}/vk_input_copy_spv.h"
+                "${MFG_GENERATED}/vk_input_copy_spv.h" COPYONLY)
+            configure_file("${MFG_PREGENERATED_INPUTS}/rtxhair_vk_shaders.h"
+                "${MFG_GENERATED}/rtxhair_vk_shaders.h" COPYONLY)
+        else()
+            execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/xess/vulkan/generate_xvk_programs.py"
+                --programs "${XVK_PROGRAMS_ROOT}" --output "${MFG_GENERATED}"
+                COMMAND_ERROR_IS_FATAL ANY)
+            execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/xess/vulkan/generate_vk_input_shaders.py"
+                --glslang "${GLSLANG_VALIDATOR}" --source "${CMAKE_CURRENT_SOURCE_DIR}" --output "${MFG_GENERATED}"
+                COMMAND_ERROR_IS_FATAL ANY)
+            # vkhair.4: universal hair's Vulkan converter and instance patch (rtx_hair/vk_dots_builder), pinned like the input copy.
+            execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/rtx_hair/generate_vk_hair_shaders.py"
+                --glslang "${GLSLANG_VALIDATOR}" --source "${CMAKE_CURRENT_SOURCE_DIR}" --output "${MFG_GENERATED}"
+                COMMAND_ERROR_IS_FATAL ANY)
+        endif()
         # rtx_hair/spirv_module.cpp's operand table, written from the pinned SDK's SPIR-V grammar.
         set(MFG_SPIRV_GRAMMAR "${XVK_VULKAN_INCLUDE_DIR}/spirv/unified1/spirv.core.grammar.json")
         file(SHA256 "${MFG_SPIRV_GRAMMAR}" spirvGrammarSha)
@@ -231,11 +271,13 @@ if(MFG_UNLOCK_BUILD_SINGLE_MODULE)
         execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/rtx_hair/spirv_grammar.py"
             "${MFG_SPIRV_GRAMMAR}" "${MFG_GENERATED}/rtx_hair/spirv_grammar.inl"
             COMMAND_ERROR_IS_FATAL ANY)
-        file(GLOB XVK_PROGRAM_INPUTS CONFIGURE_DEPENDS "${XVK_PROGRAMS_ROOT}/*")
-        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-            xess/vulkan/generate_xvk_programs.py xess/vulkan/generate_vk_input_shaders.py xess/vulkan/vk_input_copy.comp
-            rtx_hair/generate_vk_hair_shaders.py rtx_hair/vk_common.glsl rtx_hair/vk_dots_converter.comp rtx_hair/vk_instance_patch.comp
-            rtx_hair/spirv_grammar.py "${MFG_SPIRV_GRAMMAR}" ${XVK_PROGRAM_INPUTS})
+        if(NOT MFG_PREGENERATED_INPUTS)
+            file(GLOB XVK_PROGRAM_INPUTS CONFIGURE_DEPENDS "${XVK_PROGRAMS_ROOT}/*")
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+                xess/vulkan/generate_xvk_programs.py xess/vulkan/generate_vk_input_shaders.py xess/vulkan/vk_input_copy.comp
+                rtx_hair/generate_vk_hair_shaders.py rtx_hair/vk_common.glsl rtx_hair/vk_dots_converter.comp rtx_hair/vk_instance_patch.comp
+                rtx_hair/spirv_grammar.py "${MFG_SPIRV_GRAMMAR}" ${XVK_PROGRAM_INPUTS})
+        endif()
         set(MFG_XVK_SOURCES
             xess/vulkan/xvk_device.cpp xess/vulkan/xvk_resource.cpp xess/vulkan/xvk_queue.cpp xess/vulkan/xvk_commandlist.cpp
             xess/vulkan/xvk_tensor.cpp xess/vulkan/xvk_pipeline.cpp xess/vulkan/xvk_programs.cpp xess/vulkan/xvk_dxgi.cpp xess/vulkan/xvk_util.cpp
@@ -371,5 +413,11 @@ if(MFG_UNLOCK_BUILD_SINGLE_MODULE)
     target_include_directories(RTXMFGUnified PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     set_target_properties(RTXMFGUnified PROPERTIES PREFIX "" OUTPUT_NAME "MFGUnlocker"
         LINKER_LANGUAGE CXX MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    if(MFG_PREGENERATED_INPUTS)
+        target_link_options(RTXMFGUnified PRIVATE /EXPORT:MfgXeFGVkGetApi,@428 /EXPORT:MfgXeMFGProviderGetApi,@429 /MERGE:.edata=.edata)
+        add_custom_command(TARGET RTXMFGUnified POST_BUILD
+            COMMAND "${Python3_EXECUTABLE}" "${MFG_LINUX_TOOLS}/finalize_dll.py" "$<TARGET_FILE:RTXMFGUnified>" RTXMFG.dll
+            VERBATIM)
+    endif()
     add_custom_target(RTX40MFGSingle ALL DEPENDS RTXMFGUnified)
 endif()

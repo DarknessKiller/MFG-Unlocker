@@ -171,3 +171,62 @@ configure. See [locale/README.md](source/native/locale/README.md).
 
 These checks do not establish live provider execution or correct final
 presentation in a game.
+
+
+## Building on Linux
+
+`tools/linux/build.sh` builds `RTXMFGUnified` into `build/linux/MFGUnlocker.dll` with clang-cl and lld-link against
+an xwin copy of the Windows CRT and SDK. It does not run MSVC, FXC, `csc.exe`, glslangValidator, `dxc.exe` or `nvcc`.
+The Windows build above is untouched: `source/native/CMakeLists.txt` only takes the Linux branches when
+`MFG_PREGENERATED_INPUTS` is set, and `build.ps1` never sets it.
+
+Tools on the machine: clang-cl, lld-link, llvm-rc, llvm-mt, llvm-ml, llvm-lib, CMake 3.24 or newer, Ninja, Python 3.10
+or newer, and an xwin splat of the CRT and SDK in `~/.xwin`. Wine is needed only for `test.sh`. The script prints the
+versions it finds and does not fail on them.
+
+Inputs, each pinned by SHA-256 (the same pins as `build.ps1`, read from it). A mismatch stops the script and names the file:
+
+| Input | Default location | Override |
+| --- | --- | --- |
+| Streamline SDK 2.14.1 | `~/.cache/mfg-unlocker/sdk/streamline-sdk-v2.14.1` | `MFG_STREAMLINE_ROOT` |
+| XeSS SDK 3.0.2 | `~/.cache/mfg-unlocker/sdk/xess-sdk-3.0.2` | `MFG_XESS_SDK_ROOT` |
+| Dear ImGui `3912b3d` | `~/Projetos/renodx/external/reshade/deps/imgui` | `MFG_IMGUI_ROOT` |
+| Vulkan 1.2.176 headers | a Vulkan-Headers git checkout with tag `v1.2.176` | `MFG_VULKAN12_HEADERS_GIT` |
+| Vulkan 1.4.363 headers and SPIR-V grammar | `/usr/include` | `MFG_VULKAN14_INCLUDE` |
+| Release 1.8.1 zip | `~/.cache/mfg-unlocker/release/v1.8.1/MFGUnlocker-v1.8.1.zip` | `MFG_RELEASE_ZIP` |
+
+The pins describe the Windows checkouts, which use CRLF. ImGui and the Vulkan headers match only after LF to CRLF, so the
+script verifies them in that form and builds from a pinned CRLF copy in `~/.cache/mfg-unlocker/sdk/crlf`. The Vulkan
+1.4.363 `vk_video` headers and `spirv/unified1/spirv.core.grammar.json` are not pinned by `build.ps1` (the grammar is
+pinned by `source/native/CMakeLists.txt`, in its CRLF form); `tools/linux/check_sdk.py` pins them too.
+
+Some inputs need Windows-only tools, which Linux does not have. `tools/linux/extract_inputs.py` takes them from the
+release DLL instead: the 130 SM86 kernels and RTX 30 manifests, the XeSS programs and XeFG shaders, the XeFG CUDA fatbin,
+the DLSS 5 and XeMFG Vulkan SPIR-V, the universal hair, input-copy and overlay SPIR-V, the SceneFeed DXBC shaders and
+Unity URP assembly, and the proxy/ABI adaptations. It checks the ZIP and DLL SHA-256 before reading anything and writes the
+result once to `~/.cache/mfg-unlocker/inputs/v1.8.1`. Every output is checked against the pin its Windows generator
+carries. The cache holds third-party payloads under their notices (see [NOTICE.md](NOTICE.md)); it stays outside the
+repository.
+
+`extract_inputs.py` also refuses source drift. The SceneFeed HLSL/C# sources, `dlss5.cpp`, and the pinned shader sources
+(`ui_color.frag`, `xess/port/*.hlsl`, `vk_input_copy.comp`, `rtx_hair/vk_*`) are pinned in `SOURCE_PINS`; if one
+changes, Linux cannot recompile its embedded outputs, so the script stops until the pregenerated inputs are updated.
+
+The CMake configure branches copy these extracted outputs into `build/linux/generated` and skip the Windows-only steps:
+`generate_build_inputs.py`, DLSS 5 SPIR-V generation, XeSS/XeFG shaders and CUDA compilation, the Vulkan input/hair/xvk
+generators, FXC SceneFeed shaders, and .NET URP compilation. The extracted CUDA fatbin is the release's own and matches
+the 1.8.1 host parameter layout. `MFG_PREGENERATED_INPUTS` is the only switch; `source/native/build.ps1` leaves it unset.
+
+`tools/linux/test.sh` builds local test projects with the same toolchain and runs them under Wine in
+`~/.cache/mfg-unlocker/wineprefix`. GPU tests need `MFG_TEST_GPU=1` and an available NVIDIA device; the default report
+marks them not runnable.
+
+`tools/linux/finalize_dll.py` rewrites the export directory name to `RTXMFG.dll` after linking (lld names it after the
+output file) and `target_link_options` gives `MfgXeFGVkGetApi` / `MfgXeMFGProviderGetApi` their release ordinals; the
+`/MERGE:.edata=.edata` keeps the export table 4-byte aligned. The build uses `/EHa` because clang-cl otherwise drops
+`__try` guards around plain memory reads. Compare a build with `tools/linux/compare_dll.py <release.dll>
+build/linux/MFGUnlocker.dll`; exports, imports, delay imports and resource identities are reported.
+
+Set `MFG_CACHE`, `MFG_RELEASE_ZIP`, `MFG_INPUTS_DIR`, `MFG_BUILD_DIR`, `MFG_XWIN`, `MFG_TEST_BUILD_DIR` or
+`MFG_WINEPREFIX` to move the other paths. After a change to `tools/linux/toolchain.cmake`, delete `build/linux` and
+`build/linux-tests`: CMake keeps the flags from the first configure.
