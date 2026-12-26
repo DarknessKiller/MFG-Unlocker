@@ -3,6 +3,7 @@
 // names) into the shape XeSS on DirectX 11 has (Call11). Reading only: nothing is written to the parameters or the textures.
 #include "game_inputs/game_inputs.h"
 #include <d3d11.h>
+#include <initializer_list>
 #include <nvsdk_ngx_defs.h>
 #include <nvsdk_ngx_params.h>
 
