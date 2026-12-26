@@ -1,0 +1,12 @@
+LIBRARY kernel32.dll
+EXPORTS
+GetEnvironmentVariableA
+LoadLibraryA
+GetProcAddress
+FreeLibrary
+GetModuleHandleA
+GetCurrentProcessId
+DisableThreadLibraryCalls
+CreateFileA
+WriteFile
+CloseHandle

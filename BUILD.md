@@ -237,6 +237,7 @@ Set `MFG_CACHE`, `MFG_RELEASE_ZIP`, `MFG_INPUTS_DIR`, `MFG_BUILD_DIR`, `MFG_XWIN
 MFGUnlocker's adapter verification still loads `nvcuda.dll` and needs a LUID, compute capability and
 stub CUDA module entry points. Proton's stub lacks them, so `tools/linux/patch-proton-nvcuda.py` installs the
 bundled lite `tools/linux/nvcuda.dll` into Proton builds and keeps the original as `nvcuda.dll.proton-stub`.
+Its source is `tools/linux/nvcuda/nvcuda_min.c`; `tools/linux/nvcuda/build.sh` rebuilds the deterministic bundled DLL from it.
 
 ```sh
 tools/linux/patch-proton-nvcuda.py --list
