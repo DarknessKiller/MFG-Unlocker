@@ -4,15 +4,22 @@ native=$repository/source/native
 export PYTHONDONTWRITEBYTECODE=1
 
 cache=${MFG_CACHE:-$HOME/.cache/mfg-unlocker}
+version=$(sed -n 's/.*VALUE "ProductVersion", "\([^"]*\)".*/\1/p' "$native/single_version.rc" | head -n 1)
 streamline=${MFG_STREAMLINE_ROOT:-$cache/sdk/streamline-sdk-v2.14.1}
 xess=${MFG_XESS_SDK_ROOT:-$cache/sdk/xess-sdk-3.0.2}
-imgui=${MFG_IMGUI_ROOT:-$HOME/Projetos/renodx/external/reshade/deps/imgui}
-vulkan12_git=${MFG_VULKAN12_HEADERS_GIT:-$HOME/Projetos/vkd3d-proton-fenix-cachyos-11.0-20261005-slr-20261020-093638/khronos/Vulkan-Headers}
-vulkan14_include=${MFG_VULKAN14_INCLUDE:-/usr/include}
-release_zip=${MFG_RELEASE_ZIP:-$cache/release/v1.8.1/MFGUnlocker-v1.8.1.zip}
-inputs=${MFG_INPUTS_DIR:-$cache/inputs/v1.8.1}
+imgui=${MFG_IMGUI_ROOT:-$cache/sdk/imgui}
+vulkan12_git=${MFG_VULKAN12_HEADERS_GIT:-$cache/sdk/vulkan-1.2.176.1}
+vulkan14_include=${MFG_VULKAN14_INCLUDE:-$cache/sdk/vulkan-1.4.363.0/include}
+release_zip=${MFG_RELEASE_ZIP:-$cache/release/v$version/MFGUnlocker-v$version.zip}
 build=${MFG_BUILD_DIR:-$repository/build/linux}
-xwin=${MFG_XWIN:-$HOME/.xwin}
+inputs=${MFG_INPUTS_DIR:-$build/inputs}
+external=${MFG_EXTERNAL_INPUTS_DIR:-$cache/external}
+if [ -z "${MFG_XWIN:-}" ]; then
+    if [ -d "$cache/xwin" ]; then xwin=$cache/xwin; else xwin=$HOME/.xwin; fi
+else
+    xwin=$MFG_XWIN
+fi
+export MFG_CACHE=$cache
 export MFG_XWIN=$xwin
 
 declare -A root
@@ -45,9 +52,14 @@ resolve_sdk_roots() {
     done <<<"$resolved"
 }
 
+build_inputs() {
+    python3 -I "$here/build_inputs.py" \
+        --output "$inputs" --external "$external" --cache "$cache" \
+        --release-zip "$release_zip" "$@"
+}
+
 ensure_inputs() {
-    if [ ! -d "$inputs" ]; then
-        python3 -I "$here/extract_inputs.py" extract --zip "$release_zip" --inputs "$inputs"
+    if [ ! -f "$inputs/.complete" ]; then
+        build_inputs
     fi
-    python3 -I "$here/extract_inputs.py" verify --inputs "$inputs"
 }

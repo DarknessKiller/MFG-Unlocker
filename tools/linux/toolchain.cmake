@@ -26,7 +26,7 @@ foreach(directory IN LISTS MFG_SYSTEM_INCLUDES)
     string(APPEND MFG_COMPILER_INCLUDES " /imsvc ${directory}")
 endforeach()
 set(CMAKE_C_FLAGS_INIT "${MFG_COMPILER_INCLUDES} /FIintrin.h")
-set(CMAKE_CXX_FLAGS_INIT "${MFG_COMPILER_INCLUDES}")
+set(CMAKE_CXX_FLAGS_INIT "${MFG_COMPILER_INCLUDES} /clang:-msse4.1")
 set(CMAKE_CXX_FLAGS_RELEASE_INIT "/EHa")
 set(CMAKE_RC_FLAGS_INIT "-I ${MFG_XWIN}/sdk/include/um -I ${MFG_XWIN}/sdk/include/shared")
 

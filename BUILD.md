@@ -1,11 +1,11 @@
-# Building v1.8.1
+# Building v1.8.2
 
-The v1.8.1 release combines the DLSS MFG backend, the scene feed for games
+The v1.8.2 release combines the DLSS MFG backend, the scene feed for games
 without DLSS, the built-in menu with its translations, RTX 50, RTX 30 and
 experimental RTX 20 support, XeSS Multi Frame Generation (XeMFG) standalone,
 through OptiScaler or as OptiScaler's DLSS Frame Generation provider, including
 the XeMFG tensor-core kernels, the DLSS 5 stage and the RTX Hair conversion, in
-one DLL. ProductVersion is 1.8.1; FileVersion is 1.8.1.72.
+one DLL. ProductVersion is 1.8.2; FileVersion is 1.8.2.67.
 
 The release target is `RTXMFGUnified`, producing `Release/MFGUnlocker.dll`.
 Use Windows x64, Visual Studio 2022/MSVC 14.38.33130, Windows SDK
@@ -67,7 +67,7 @@ actual paths and a fresh build directory:
     -NativeCacheRoot 'C:/BuildInputs/rtxmfg-sm86' `
     -XessSdkRoot 'C:/SDKs/xess-sdk-3.0.2' `
     -XessProgramsRoot 'C:/BuildInputs/xess-programs' `
-    -BuildDirectory "$PWD/build/v1.8.1" `
+    -BuildDirectory "$PWD/build/v1.8.2" `
     -EnableNgxCreateResultDiagnostics `
     -EnableSessionDiagnostics
 ```
@@ -97,7 +97,8 @@ embedded XeSS program table, MFG Unlocker's own XeFG shaders
 (`source/native/xess/port/splat_motion_aware.hlsl` and `unet_conv.hlsl`,
 compiled with the Windows SDK's `dxc.exe`) and the tensor-core kernel fatbin (sm_75, sm_86, sm_89 and sm_120 SASS,
 compiled by `xess/cuda/generate_cuda_layers.py` with the pinned `nvcc` in the
-pinned MSVC toolset's environment) are generated in the build directory. The proxy and shader
+pinned MSVC toolset's environment) are generated in the build directory. A reused build directory keeps MFG Unlocker's
+XeFG shaders and the fatbin while their sources, flags, compiler and pinned hashes are unchanged; a new one compiles them. The proxy and shader
 outputs' normalized SHA-256 values must match
 `source/native/generated_sha256.json`; the XeSS generators pin their own inputs
 and outputs. The fixed export map is recorded in `proxy_exports.txt`; generation
@@ -175,47 +176,50 @@ presentation in a game.
 
 ## Building on Linux
 
-`tools/linux/build.sh` builds `RTXMFGUnified` into `build/linux/MFGUnlocker.dll` with clang-cl and lld-link against
-an xwin copy of the Windows CRT and SDK. It does not run MSVC, FXC, `csc.exe`, glslangValidator, `dxc.exe` or `nvcc`.
+`tools/linux/build.sh` builds the current checkout into `build/linux/MFGUnlocker.dll` with clang-cl and lld-link
+against an xwin copy of the Windows CRT and SDK. It rebuilds the versioned outputs from the checked-out source on
+every run, so updating the checkout (for example to a newer upstream release) needs no version-specific inputs:
+
+- `glslangValidator` for the overlay, Vulkan input-copy and RTX Hair SPIR-V.
+- `dxc` and `spirv-val` for the DLSS 5 Vulkan SPIR-V and XeFG DXIL shaders.
+- `nvcc` for the XeFG tensor-core CUDA kernels.
+- `wine` running the Windows SDK `fxc.exe` for the SceneFeed DXBC shaders.
+- Mono `csc` (and `mscorlib.dll`) for the SceneFeed URP assembly.
+
 The Windows build above is untouched: `source/native/CMakeLists.txt` only takes the Linux branches when
-`MFG_PREGENERATED_INPUTS` is set, and `build.ps1` never sets it.
+`MFG_PREGENERATED_INPUTS` is set, and `build.ps1` never sets it. `tools/linux/build_inputs.py` points that switch at
+outputs it generated from the current source for this build.
 
 Tools on the machine: clang-cl, lld-link, llvm-rc, llvm-mt, llvm-ml, llvm-lib, CMake 3.24 or newer, Ninja, Python 3.10
-or newer, and an xwin splat of the CRT and SDK in `~/.xwin`. Wine is needed only for `test.sh`. The script prints the
-versions it finds and does not fail on them.
+or newer, the shader/CUDA/.NET/Wine tools above, and an xwin splat of the CRT and SDK in `~/.xwin` (or
+`~/.cache/mfg-unlocker/xwin`). The script prints the versions it finds and does not fail on them.
 
-Inputs, each pinned by SHA-256 (the same pins as `build.ps1`, read from it). A mismatch stops the script and names the file:
+Source dependencies, checked against the hashes in `source/native/build.ps1`:
 
 | Input | Default location | Override |
 | --- | --- | --- |
 | Streamline SDK 2.14.1 | `~/.cache/mfg-unlocker/sdk/streamline-sdk-v2.14.1` | `MFG_STREAMLINE_ROOT` |
 | XeSS SDK 3.0.2 | `~/.cache/mfg-unlocker/sdk/xess-sdk-3.0.2` | `MFG_XESS_SDK_ROOT` |
-| Dear ImGui `3912b3d` | `~/Projetos/renodx/external/reshade/deps/imgui` | `MFG_IMGUI_ROOT` |
-| Vulkan 1.2.176 headers | a Vulkan-Headers git checkout with tag `v1.2.176` | `MFG_VULKAN12_HEADERS_GIT` |
-| Vulkan 1.4.363 headers and SPIR-V grammar | `/usr/include` | `MFG_VULKAN14_INCLUDE` |
-| Release 1.8.1 zip | `~/.cache/mfg-unlocker/release/v1.8.1/MFGUnlocker-v1.8.1.zip` | `MFG_RELEASE_ZIP` |
+| Dear ImGui `3912b3d` | `~/.cache/mfg-unlocker/sdk/imgui` | `MFG_IMGUI_ROOT` |
+| Vulkan 1.2.176 headers | `~/.cache/mfg-unlocker/sdk/vulkan-1.2.176.1` (a git checkout tagged `v1.2.176`) | `MFG_VULKAN12_HEADERS_GIT` |
+| Vulkan 1.4.363 headers and SPIR-V grammar | `~/.cache/mfg-unlocker/sdk/vulkan-1.4.363.0/include` | `MFG_VULKAN14_INCLUDE` |
+| Windows SDK FXC | `~/.cache/mfg-unlocker/sdk/fxc/fxc.exe` + `d3dcompiler_47.dll` | `MFG_FXC` |
 
 The pins describe the Windows checkouts, which use CRLF. ImGui and the Vulkan headers match only after LF to CRLF, so the
 script verifies them in that form and builds from a pinned CRLF copy in `~/.cache/mfg-unlocker/sdk/crlf`. The Vulkan
 1.4.363 `vk_video` headers and `spirv/unified1/spirv.core.grammar.json` are not pinned by `build.ps1` (the grammar is
-pinned by `source/native/CMakeLists.txt`, in its CRLF form); `tools/linux/check_sdk.py` pins them too.
+pinned by `source/native/CMakeLists.txt`, in its CRLF form); `tools/linux/check_sdk.py` pins them too. Compiler version
+and generated-output hashes from the Windows generators are not enforced on Linux, so newer distro compilers work.
 
-Some inputs need Windows-only tools, which Linux does not have. `tools/linux/extract_inputs.py` takes them from the
-release DLL instead: the 130 SM86 kernels and RTX 30 manifests, the XeSS programs and XeFG shaders, the XeFG CUDA fatbin,
-the DLSS 5 and XeMFG Vulkan SPIR-V, the universal hair, input-copy and overlay SPIR-V, the SceneFeed DXBC shaders and
-Unity URP assembly, and the proxy/ABI adaptations. It checks the ZIP and DLL SHA-256 before reading anything and writes the
-result once to `~/.cache/mfg-unlocker/inputs/v1.8.1`. Every output is checked against the pin its Windows generator
-carries. The cache holds third-party payloads under their notices (see [NOTICE.md](NOTICE.md)); it stays outside the
-repository.
+The SM86 kernel cache, XeSS program set and xvk SPIR-V program set are third-party build inputs rather than source.
+`tools/linux/extract_inputs.py external` extracts only those sets from an official release DLL and caches them in
+`~/.cache/mfg-unlocker/external`; it does not check a release version or zip/DLL hash. `build_inputs.py` reuses that
+cache across source updates and extracts it on demand from `~/.cache/mfg-unlocker/release/v<version>/MFGUnlocker-v<version>.zip`
+(version read from `source/native/single_version.rc`; override with `MFG_RELEASE_ZIP`) when the cache is empty. The cache
+holds third-party payloads under their notices (see [NOTICE.md](NOTICE.md)); it stays outside the repository.
 
-`extract_inputs.py` also refuses source drift. The SceneFeed HLSL/C# sources, `dlss5.cpp`, and the pinned shader sources
-(`ui_color.frag`, `xess/port/*.hlsl`, `vk_input_copy.comp`, `rtx_hair/vk_*`) are pinned in `SOURCE_PINS`; if one
-changes, Linux cannot recompile its embedded outputs, so the script stops until the pregenerated inputs are updated.
-
-The CMake configure branches copy these extracted outputs into `build/linux/generated` and skip the Windows-only steps:
-`generate_build_inputs.py`, DLSS 5 SPIR-V generation, XeSS/XeFG shaders and CUDA compilation, the Vulkan input/hair/xvk
-generators, FXC SceneFeed shaders, and .NET URP compilation. The extracted CUDA fatbin is the release's own and matches
-the 1.8.1 host parameter layout. `MFG_PREGENERATED_INPUTS` is the only switch; `source/native/build.ps1` leaves it unset.
+Everything else — the proxy ABI, ImGui adaptations, overlay/Vulkan/DLSS 5/XeFG shaders, XeFG CUDA fatbin, SceneFeed DXBC,
+Unity URP payload — is generated from the current source into `build/linux/inputs` before CMake configures.
 
 `tools/linux/test.sh` builds local test projects with the same toolchain and runs them under Wine in
 `~/.cache/mfg-unlocker/wineprefix`. GPU tests need `MFG_TEST_GPU=1` and an available NVIDIA device; the default report
@@ -227,9 +231,10 @@ output file) and `target_link_options` gives `MfgXeFGVkGetApi` / `MfgXeMFGProvid
 `__try` guards around plain memory reads. Compare a build with `tools/linux/compare_dll.py <release.dll>
 build/linux/MFGUnlocker.dll`; exports, imports, delay imports and resource identities are reported.
 
-Set `MFG_CACHE`, `MFG_RELEASE_ZIP`, `MFG_INPUTS_DIR`, `MFG_BUILD_DIR`, `MFG_XWIN`, `MFG_TEST_BUILD_DIR` or
-`MFG_WINEPREFIX` to move the other paths. After a change to `tools/linux/toolchain.cmake`, delete `build/linux` and
-`build/linux-tests`: CMake keeps the flags from the first configure.
+Set `MFG_CACHE`, `MFG_RELEASE_ZIP`, `MFG_INPUTS_DIR`, `MFG_EXTERNAL_INPUTS_DIR`, `MFG_BUILD_DIR`, `MFG_XWIN`,
+`MFG_FXC`, `MFG_NVCC`, `MFG_DXC`, `MFG_GLSLANG_VALIDATOR`, `MFG_TEST_BUILD_DIR` or `MFG_WINEPREFIX` to move the other
+paths. After a change to `tools/linux/toolchain.cmake`, delete `build/linux` and `build/linux-tests`: CMake keeps the
+flags from the first configure.
 
 
 ## Proton nvcuda.dll patcher

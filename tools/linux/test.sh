@@ -7,7 +7,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/environment.sh"
 
 tests_build=${MFG_TEST_BUILD_DIR:-$repository/build/linux-tests}
 dll=$build/MFGUnlocker.dll
-release_dll=$cache/release/v1.8.1/MFGUnlocker.dll
+release_dll=$cache/release/v$version/MFGUnlocker.dll
 export MFG_WINEPREFIX=${MFG_WINEPREFIX:-$cache/wineprefix}
 jobs=${MFG_TEST_JOBS:-8}
 results=$(mktemp)
@@ -216,9 +216,9 @@ run_regression_case() {
     if regression_run "$dll" "$case_name" "$output"; then
         record release_regression "$case_name" passed ""
     elif ! regression_run "$release_dll" "$case_name" "$tests_build/release_regression/results-release/$case_name"; then
-        record release_regression "$case_name" "not runnable" "fails the same way with the unmodified v1.8.1 DLL under Wine"
+        record release_regression "$case_name" "not runnable" "fails the same way with the unmodified official DLL under Wine"
     else
-        record release_regression "$case_name" failed "passes with the v1.8.1 DLL; $(tail -n 1 "$output/$case_name.log")"
+        record release_regression "$case_name" failed "passes with the official DLL; $(tail -n 1 "$output/$case_name.log")"
     fi
 }
 

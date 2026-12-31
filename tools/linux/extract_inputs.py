@@ -1,13 +1,16 @@
+"""Extract the third-party input sets that cannot be built from this source tree.
+
+The SM86 kernel cache, the XeSS Frame Generation DXIL programs and the XeMFG Vulkan SPIR-V
+programs are separate provider build inputs. A release DLL embeds them, so this script pulls
+only those sets out of an official release zip. The result is version-independent cache data;
+tools/linux/build_inputs.py rebuilds everything else from the checked-out source.
+"""
 import argparse
 import ast
 import collections
 import hashlib
-import itertools
 import json
 import lzma
-import os
-import re
-import shutil
 import struct
 import sys
 import zipfile
@@ -17,13 +20,8 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from pe_image import PE
 
-RELEASE_VERSION = "v1.8.1"
-RELEASE_ZIP_SHA256 = "76c935760981f9870f63d5d0295ae75d4eeb69c97ccc6bdfc32fcdfab414fd1a"
 RELEASE_DLL_NAME = "MFGUnlocker.dll"
-RELEASE_DLL_SHA256 = "9e2173a119684b0352f3390cd762905239ffcc23ad52b1011949700c5d1e8fa7"
-RELEASE_CUDA_FATBIN_SHA256 = "2ffae52e7878ae7e374ff953b864204f079c3199dc904b2ce7ecf8b37ee130f7"
 PLACEHOLDER = "@MFG_PREGENERATED_INPUTS@"
-
 UPPER_SHA = rb"[0-9A-F]{64}"
 LOWER_SHA = rb"[0-9a-f]{64}"
 FIRST_KERNEL_ID = 4000
@@ -31,87 +29,18 @@ FIRST_ADDITIONAL_ID = 4200
 FIRST_XESS_PROGRAM_ID = 7000
 XESS_PROGRAM_IDS = 30
 XESS_MANIFEST_ID = 7030
-FIRST_XESS_SHADER_ID = 7100
-CUDA_FATBIN_ID = 7300
-FIRST_DLSS5_SHADER_ID = 7500
 FIRST_XVK_ID = 7400
 XVK_BINDING_STRIDE = 4
 XVK_ROW_FORMAT = "<QIIQIIII"
 XVK_ROW_SIZE = struct.calcsize(XVK_ROW_FORMAT)
 NATIVE_PROGRAM_FORMAT = "<QQQQI"
-NATIVE_PROGRAM_SIZE = 40
+NATIVE_PROGRAM_COUNT = 13
 ENTRY_SIZE = 24
 CONTRACT_FORMAT = "<QI3IIIIIQI"
 CONTRACT_SIZE = 56
-NATIVE_PROGRAM_COUNT = 13
-GLSLANG_GENERATOR = 0x0008000A
-OP_FUNCTION_END = 56
-OP_DECORATE = 71
-DECORATION_BINDING = 33
-SPIRV_MAGIC = struct.pack("<I", 0x07230203)
-XVK_DESCRIPTOR_TYPES = 5
 PACKED_RESOURCE_IDS = ()
 PACKED_ITEM_FORMAT = "<III"
 PACKED_ITEM_SIZE = struct.calcsize(PACKED_ITEM_FORMAT)
-
-SOURCE_PINS = {
-    "ui_color.frag": "4747aafbef6db4bc074547aab6bdc04dab336985e058621f3a2d895a420fa950",
-    "xess/port/splat_motion_aware.hlsl": "4c172018c46bb0182fb998f3fa08bb1e7ef00a2edabb263d42b2a888739b8787",
-    "xess/port/unet_conv.hlsl": "ca09a0d96f9233c95c103312522ad77e81c2e075059743030109781b6e6b3c00",
-    "xess/vulkan/vk_input_copy.comp": "090471caa0da37ee6bc1ed91111591f6be414be82f492e13e8cf0788dcdf82e2",
-    "rtx_hair/vk_common.glsl": "a6624b221f877e59ed1f1e617a9cded1e9ea169f8628567d576d162c494a799d",
-    "rtx_hair/vk_dots_converter.comp": "25af91fd5114c812673059803f26d04dc5df187c358712c6a664258143c9e434",
-    "rtx_hair/vk_instance_patch.comp": "fc07c13f61822c89ae920f894684e723c6dcfbe2e4829350ad5196384819ef10",
-    "generate_dlss5_vk_shaders.py": "549a902fc38270c01ec11ef26dc3fd4d39590ece17507c476265c19b8e9410ab",
-    "dlss5.cpp": "4591e84de68037f8d9cda9a162325d9b7cb9df110f44c89c4f102ff81c1a78fc",
-    "scene_feed/shaders/build_shaders.py": "dad6593f85093795ff311b76a6a26edb11a72c0443a861e5b4d5e785aa5d6dc6",
-    "scene_feed/shaders/compose_layout.hlsli": "2e3abd1964c5a2609acb2a6f482d1b7b0f959a72963e5873aa31f033d49167fd",
-    "scene_feed/shaders/camera.hlsl": "d0970e4c7e1adef7c892a19af706f7263f0e11483ccd6ad19eaff86c1377a0c6",
-    "scene_feed/shaders/compose.hlsl": "072767bdbefc11fe8831b947931b3bff4305f41fb8b029a28f0784252ed845ca",
-    "scene_feed/shaders/depth.hlsl": "156b7141f724006adacd50f4697a32542bec81b4838bbf176c0321c4f85122de",
-    "scene_feed/shaders/layers.hlsl": "0aacaf2ab688d965c4d32334bd302fdb9168fe373aca3b7dc616e7d1b627e79b",
-    "scene_feed/shaders/seed.hlsl": "bcef77a1b8a3a1a4efca6731b3206f688336432efa0e88a6e498480af5af1fba",
-    "scene_feed/shaders/show.hlsl": "29fefcf7846e61284104d2a861c099daf459a12b8f49d7cb3f90e145773dd106",
-    "scene_feed/shaders/stretch.hlsl": "afa5a158a56c306f1b3bfb3c41a7e1729bfc6a80e5278f587be653f939df9436",
-    "scene_feed/shaders/taa.hlsl": "cd529dd65749e20b1631ee826dcab3dcc740a1303cc242f6bec1f12ff67e408f",
-    "scene_feed/shaders/view.hlsl": "d54f2d0c54b141351374df7c0e4ae272955437dea38b23c5e86b5104af59dd8b",
-    "scene_feed/unity/build_urp.py": "58b4b4b0cdbb6bd789c9e799ec3f5eebbf4a7af4ab22c903a4218e9d98300556",
-    "scene_feed/unity/CanvasContract.cs": "bf065ae020156fd312d2f35ae70cbc0ddbd13419cdd7e6ecc70bfad6e8e44553",
-    "scene_feed/unity/CoreContract.cs": "8cb90715bb831a117e7e12a7c4b2b167747145f5abd4725d4c45550ebb0764ee",
-    "scene_feed/unity/RenderCoreContract.cs": "931192fdbea871607d48aacf55ebf9e0176f641529c36320671c9e2dc74a80b6",
-    "scene_feed/unity/UniversalContract.cs": "e1e950b469231ae838d4b71e1fd1564dfaf6a309e81e6bd05a31d5a6b728da06",
-    "scene_feed/unity/UrpEvents.cs": "4d6f186c71d636fac926fe72557dfb87c4e733432aab154ac37297c2c64340f8",
-}
-
-OUTPUT_PINS = {
-    "native-cache-3109/ampere_native_manifest.inc": "b4f82f778bced208c61c2458bbc3d0078fefdd0999f4e7b1238942527cd74fd8",
-    "native-cache-additional/additional-resources.json": "d2cac872e50154259dbd1bdfafca5d4315525eacd9966bd5cefda166f4ada9bf",
-    "native-cache-additional/ampere_native_manifest_additional.inc": "ac3a4286d7070de4f1b6a37de41995a20345c1e817301445b53f0dd90f0ec6b0",
-    "native-cache/ampere_native_manifest.inc": "acae411f9614017bccd2ad1a7a4e6f5529fd11cec76ce90b6d4193297efc1170",
-    "pregenerated/dlss5_vk_spirv.h": "e8d8e536341c79bfe6efee22222ef90763be28ead48efd4f399c2547ff522726",
-    "pregenerated/dlss5_vk_spirv.rc.in": "1dc889d33342d82518e883f086bd1eb028a3c61e868d191c195f61331c2f265e",
-    "pregenerated/embedded_xefg_cuda.generated.h": "59dd89147cce9ab2ba23bf7ca1434d02b389d9c4732102e0b300de553843845d",
-    "pregenerated/embedded_xefg_cuda.rc.in": "d97025b979ecb2e683998878aac6687b775e3242677b0b904c600e000791bed9",
-    "pregenerated/embedded_xess_shaders.generated.h": "72a6b76b5f4366e12f70d49a12e22376db719a0b4e4c8c22308ac4bb8bf0b446",
-    "pregenerated/embedded_xess_shaders.rc.in": "2d02a1acd9c5fce4087b0480b6f07ecd8c478486f15d8cadc28692f40d504658",
-    "pregenerated/embedded_xvk_programs.generated.h": "e3e77b1c56b0ad4f21490a174d0cd166567ff1fcc40e831f7c4fe8a7e948de4e",
-    "pregenerated/embedded_xvk_programs.rc.in": "c8dfc9c1ec4adc8844ba23ac6ffe3b20ccee7eb60d9545674ad8c9282753dc7f",
-    "pregenerated/rtxhair_vk_shaders.h": "bbe3ab297a4ed21773b3d10a125054218fb3de19b27ebbad778eab7a20636e02",
-    "pregenerated/scene_feed_dxbc/camera.h": "b188a9e2441609d9803e902b810baff699ee861eb5e543bb14b11e08ea37f218",
-    "pregenerated/scene_feed_dxbc/compose.h": "467e50993bfd13360dda6bade4d344b0bbd391101dfa4a4500e8a2afce3f5fac",
-    "pregenerated/scene_feed_dxbc/depth.h": "ba2f54334f66783239c26d60bbbc7b82d1b35341b2e5d20ab2645c7344b0e94d",
-    "pregenerated/scene_feed_dxbc/layers.h": "c70ec2b76194d8b94d391d8eb4443b8ddabf28cd732832f41653441baf2ce5d0",
-    "pregenerated/scene_feed_dxbc/manifest.json": "7a0ede40643797922a997b57c9ca55860584fc8d3e2c3df4871a4a33721f0549",
-    "pregenerated/scene_feed_dxbc/seed.h": "d7f4cd98ad01bf7c369cbc40b156ceb9986b844bc18e0b87318a995648e0c91a",
-    "pregenerated/scene_feed_dxbc/show.h": "9d02b2ea6314dd145753e22358c4e2506465923823f0efa24d26213522e523f2",
-    "pregenerated/scene_feed_dxbc/stretch.h": "8b1ff8aa496c0b2f8bb5cfa813193bc43385ddc3669b2c77347eb69b939805ee",
-    "pregenerated/scene_feed_dxbc/taa.h": "f0659ecf5f0e01e829f1644a6a7a321911a033f408a0c79d255b9c8899690c1d",
-    "pregenerated/scene_feed_dxbc/view.h": "367980051a957cf0b63edf5a6a9ebe8f5d27411f8bc38ab937b2ee5efd7b8e44",
-    "pregenerated/scene_feed_urp/SceneFeed.Urp.dll": "85678ec5d9c08b9dd97fd9becc670f2df924e9ec3786268ec4d2617de68cc881",
-    "pregenerated/scene_feed_urp/urp_payload.h": "9d19e5fb6ca5f6ebfa7d68341af5c0eef1301e0d72f2641d6dddd8a5f50aaea0",
-    "pregenerated/vk_input_copy_spv.h": "056432fdb3a0c9f476c3c62ddbdf210ee990a71bf4abdd2d2958617640564d27",
-}
-
 
 Contract = collections.namedtuple("Contract", "name parameters threads shared registers abi flags metadata count")
 
@@ -128,76 +57,33 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def digest_of(path):
-    if not path.is_file():
-        reject(path, "missing")
-    return digest(path.read_bytes())
-
-
-def expect_digest(path, expected):
-    actual = digest_of(path)
-    if actual.lower() != expected.lower():
-        reject(path, f"sha256 {actual} does not match the pin {expected}")
-
-
 def write_bytes(root, relative, data):
-    path = root / relative
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
+    target = root / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
 
 
 def write_text(root, relative, text):
-    write_bytes(root, relative, text.encode("utf-8"))
+    target = root / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8", newline="\n")
 
 
-class RepoPins:
-    def __init__(self, native):
-        self.native = native
-
-    def assignments(self, relative):
-        tree = ast.parse((self.native / relative).read_text(encoding="utf-8"))
-        return {node.targets[0].id: node.value for node in tree.body
-                if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)}
-
-    def constant(self, relative, name):
-        return ast.literal_eval(self.assignments(relative)[name])
-
-    def xess_shaders(self):
-        rows = self.assignments("xess/generate_xess_shaders.py")["SHADERS"].elts
-        return [(ast.literal_eval(row.elts[0]), ast.literal_eval(row.elts[-1])) for row in rows]
-
-    def input_copy(self):
-        return self.constant("xess/vulkan/generate_vk_input_shaders.py", "VARIANTS")
-
-    def hair_shaders(self):
-        return [tuple(row) for row in self.constant("rtx_hair/generate_vk_hair_shaders.py", "SHADERS")]
-
-    def overlay_header(self):
-        pins = json.loads((self.native / "generated_sha256.json").read_text(encoding="utf-8"))
-        return pins["overlay_color_spv.h"]
-
-    def xess_manifest(self):
-        return self.constant("xess/generate_xess_programs.py", "MANIFEST_SHA256")
-
-    def xvk_manifest(self):
-        return self.constant("xess/vulkan/generate_xvk_programs.py", "MANIFEST_SHA256")
-
-    def dlss5_variants(self):
-        return self.constant("generate_dlss5_vk_shaders.py", "VARIANTS")
+def xvk_manifest(native):
+    tree = ast.parse((native / "xess/vulkan/generate_xvk_programs.py").read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "MANIFEST_SHA256":
+            return ast.literal_eval(node.value)
+    raise InputError("generate_xvk_programs.py: MANIFEST_SHA256 not found")
 
 
 def read_release_dll(zip_path):
     if not zip_path.is_file():
         reject(zip_path, "release zip not found")
-    if digest_of(zip_path) != RELEASE_ZIP_SHA256:
-        reject(zip_path, f"sha256 {digest_of(zip_path)} is not the {RELEASE_VERSION} release zip {RELEASE_ZIP_SHA256}; refusing to extract")
     with zipfile.ZipFile(zip_path) as archive:
         if RELEASE_DLL_NAME not in archive.namelist():
             reject(zip_path, f"has no {RELEASE_DLL_NAME}")
-        data = archive.read(RELEASE_DLL_NAME)
-    if digest(data) != RELEASE_DLL_SHA256:
-        reject(zip_path, f"{RELEASE_DLL_NAME} sha256 {digest(data)} does not match {RELEASE_DLL_SHA256}")
-    return data
+        return archive.read(RELEASE_DLL_NAME)
 
 
 def rdata_offsets(pe):
@@ -247,7 +133,7 @@ def read_contracts(pe, address, count):
         fields = struct.unpack_from(CONTRACT_FORMAT, pe.data, start + CONTRACT_SIZE * index)
         name = pe.string_at_va(fields[0])
         metadata = pe.hex_string_at_va(fields[9], UPPER_SHA)
-        if not name or not re.fullmatch(rb"[A-Za-z_][A-Za-z0-9_]{2,200}", name) or not metadata:
+        if not name or not metadata:
             return None
         contracts.append(Contract(name.decode(), fields[1], fields[2:5], *fields[5:9], metadata, fields[10]))
     return contracts
@@ -318,126 +204,6 @@ def embed_order(single_manifests, resources):
     return [(sha, FIRST_KERNEL_ID + index) for index, sha in enumerate(assigned)]
 
 
-def spirv_header_ok(data, start):
-    version, _, bound, schema = struct.unpack_from("<IIII", data, start + 4)
-    return schema == 0 and 0 < bound <= 100000 and (version >> 24) == 0
-
-
-def instruction_ends(data, start, limit):
-    position = start + 20
-    ends = []
-    while position + 4 <= limit:
-        word = struct.unpack_from("<I", data, position)[0]
-        count, opcode = word >> 16, word & 0xFFFF
-        if count == 0 or opcode > 6000 or position + 4 * count > limit:
-            break
-        position += 4 * count
-        ends.append((position, opcode))
-    return ends
-
-
-def spirv_modules(pe):
-    section = pe.section(".rdata")
-    limit = section.raw_offset + section.raw_size
-    start = section.raw_offset
-    modules = []
-    while True:
-        start = pe.data.find(SPIRV_MAGIC, start, limit)
-        if start < 0:
-            return modules
-        if start % 4 == 0 and spirv_header_ok(pe.data, start):
-            generator = struct.unpack_from("<I", pe.data, start + 8)[0]
-            modules.append((start, generator, instruction_ends(pe.data, start, limit)))
-        start += 4
-
-
-def words_array(name, raw):
-    words = struct.unpack(f"<{len(raw) // 4}I", raw)
-    lines = [f"inline constexpr uint32_t {name}[] = {{"]
-    for at in range(0, len(words), 8):
-        lines.append("    " + ",".join(f"0x{word:08x}u" for word in words[at:at + 8]) + ",")
-    return lines + ["};"]
-
-
-def overlay_header_text(blobs):
-    lines = ["#pragma once", "#include <cstdint>", "namespace single_overlay::color {"]
-    for mode, blob in zip((1, 2, 3), blobs):
-        lines += words_array(f"shader{mode}", blob)
-    return "\n".join(lines + ["}"]) + "\n"
-
-
-def hair_header_text(shaders, blobs):
-    lines = ["#pragma once", "// Generated by rtx_hair/generate_vk_hair_shaders.py. Do not edit.", "#include <cstdint>",
-             "namespace rtx_hair::vk_shaders {"]
-    for _, array, _, _ in shaders:
-        lines += words_array(array, blobs[array])
-    return "\n".join(lines + ["}"]) + "\n"
-
-
-def input_copy_header_text(blobs):
-    lines = ["#pragma once", "#include <cstdint>", "namespace xess_vulkan::input_copy {"]
-    for target in sorted(blobs):
-        lines += words_array(f"shader{target}", blobs[target])
-    return "\n".join(lines + ["}"]) + "\n"
-
-
-def find_input_copy(pe, pins):
-    wanted = {value.upper(): target for target, value in pins.items()}
-    found = {}
-    taken = set()
-    for start, _, ends in spirv_modules(pe):
-        for end, _ in ends:
-            target = wanted.get(digest(pe.data[start:end]).upper())
-            if target is not None:
-                found[target] = pe.data[start:end]
-                taken.add(start)
-    if sorted(found) != sorted(pins):
-        reject(RELEASE_DLL_NAME, f"vk_input_copy SPIR-V variants found {sorted(found)}, expected {sorted(pins)}")
-    return found, taken
-
-
-def find_hair_shaders(pe, shaders):
-    wanted = {pin.upper(): array for _, array, _, pin in shaders}
-    found = {}
-    taken = set()
-    for start, _, ends in spirv_modules(pe):
-        for end, _ in ends:
-            array = wanted.get(digest(pe.data[start:end]).upper())
-            if array is not None:
-                found[array] = pe.data[start:end]
-                taken.add(start)
-    if sorted(found) != sorted(wanted.values()):
-        reject(RELEASE_DLL_NAME, f"universal hair SPIR-V found {sorted(found)}, expected {sorted(wanted.values())}")
-    return found, taken
-
-
-def find_overlay(pe, taken, pin):
-    candidates = [(start, ends) for start, generator, ends in spirv_modules(pe)
-                  if generator == GLSLANG_GENERATOR and start not in taken]
-    if len(candidates) != 3:
-        reject(RELEASE_DLL_NAME, f"found {len(candidates)} overlay SPIR-V modules, expected 3")
-    choices = [[end for end, opcode in ends if opcode == OP_FUNCTION_END] for _, ends in candidates]
-    for combination in itertools.product(*choices):
-        blobs = [pe.data[start:end] for (start, _), end in zip(candidates, combination)]
-        if digest(overlay_header_text(blobs).encode()).upper() == pin.upper():
-            return blobs
-    reject(RELEASE_DLL_NAME, f"no overlay SPIR-V split reproduces overlay_color_spv.h pin {pin}")
-
-
-def spirv_bindings(raw):
-    bindings = set()
-    position = 20
-    while position + 4 <= len(raw):
-        word = struct.unpack_from("<I", raw, position)[0]
-        count, opcode = word >> 16, word & 0xFFFF
-        if count == 0:
-            break
-        if opcode == OP_DECORATE and struct.unpack_from("<I", raw, position + 8)[0] == DECORATION_BINDING:
-            bindings.add(struct.unpack_from("<I", raw, position + 12)[0])
-        position += 4 * count
-    return bindings
-
-
 def read_xvk_rows(pe, start):
     rows = []
     while True:
@@ -481,50 +247,6 @@ def resource_script(entries):
     return "\n".join(lines) + "\n"
 
 
-def format_xess_shader_header(shaders):
-    lines = ["#pragma once", '#include "runtime_payload.h"', "namespace xess_payload::embedded {",
-             "inline constexpr Asset shaders[] = {"]
-    lines += [f'    {{{identifier}, "shaders/{name}.dxil", "{digest(data)}", {len(data)}}},'
-              for identifier, name, data in shaders]
-    return "\n".join(lines + ["};", "}"]) + "\n"
-
-
-def format_cuda_header(data):
-    return "\n".join(["#pragma once", '#include "runtime_payload.h"', "namespace xefg_cuda::embedded {",
-                      f'inline constexpr xess_payload::Asset fatbin{{{CUDA_FATBIN_ID}, "cuda/xefg_cuda_layers.fatbin", '
-                      f'"{digest(data)}", {len(data)}}};', "}"]) + "\n"
-
-
-def packed_items(pe, identifier, raw):
-    section = pe.section(".rdata")
-    limit = section.raw_offset + section.raw_size
-    tables = []
-    for start in range(section.raw_offset, limit - PACKED_ITEM_SIZE, 4):
-        rows = []
-        total = 0
-        position = start
-        while position + PACKED_ITEM_SIZE <= limit and total < len(raw):
-            item, offset, size = struct.unpack_from(PACKED_ITEM_FORMAT, pe.data, position)
-            if offset != total or not size or not 0 < item <= 0xFFFF:
-                break
-            rows.append((item, offset, size))
-            total += size
-            position += PACKED_ITEM_SIZE
-        if rows and total == len(raw):
-            tables.append(rows)
-    if len(tables) != 1:
-        reject(f"{RELEASE_DLL_NAME} RCDATA {identifier}", f"found {len(tables)} item tables for the packed group, expected 1")
-    return tables[0]
-
-
-def unpack_group(pe, identifier, packed):
-    try:
-        raw = lzma.decompress(packed, format=lzma.FORMAT_ALONE)
-    except lzma.LZMAError as error:
-        reject(f"{RELEASE_DLL_NAME} RCDATA {identifier}", f"is not an LZMA stream: {error}")
-    return {item: raw[offset:offset + size] for item, offset, size in packed_items(pe, identifier, raw)}
-
-
 def collect_rcdata(pe):
     rcdata = {}
     for kind, identifier, _, data in pe.resources():
@@ -533,241 +255,28 @@ def collect_rcdata(pe):
         if identifier not in PACKED_RESOURCE_IDS:
             rcdata[identifier] = data
             continue
-        for item, payload in unpack_group(pe, identifier, data).items():
-            if item in rcdata:
-                reject(f"{RELEASE_DLL_NAME} RCDATA {identifier}", f"repeats payload id {item}")
-            rcdata[item] = payload
+        section = pe.section(".rdata")
+        limit = section.raw_offset + section.raw_size
+        tables = []
+        for start in range(section.raw_offset, limit - PACKED_ITEM_SIZE, 4):
+            rows = []
+            total = 0
+            position = start
+            while position + PACKED_ITEM_SIZE <= limit and total < len(data):
+                item, offset, size = struct.unpack_from(PACKED_ITEM_FORMAT, pe.data, position)
+                if offset != total or not size or not 0 < item <= 0xFFFF:
+                    break
+                rows.append((item, offset, size))
+                total += size
+                position += PACKED_ITEM_SIZE
+            if rows and total == len(data):
+                tables.append(rows)
+        if len(tables) != 1:
+            reject(f"{RELEASE_DLL_NAME} RCDATA {identifier}", "packed item table not unique")
+        raw = lzma.decompress(data, format=lzma.FORMAT_ALONE)
+        for item, offset, size in tables[0]:
+            rcdata[item] = raw[offset:offset + size]
     return rcdata
-
-
-def collect_xess_programs(rcdata, pins):
-    manifest = rcdata[XESS_MANIFEST_ID]
-    if digest(manifest) != pins.xess_manifest():
-        reject(f"{RELEASE_DLL_NAME} RCDATA {XESS_MANIFEST_ID}", "XeSS program manifest does not match the pin")
-    by_digest = {digest(rcdata[identifier]): rcdata[identifier]
-                 for identifier in range(FIRST_XESS_PROGRAM_ID, FIRST_XESS_PROGRAM_ID + XESS_PROGRAM_IDS)}
-    programs = {}
-    for line in manifest.decode("ascii").splitlines():
-        key, wanted = line.split("\t")
-        if wanted not in by_digest:
-            reject(f"{RELEASE_DLL_NAME} program {key}", f"no RCDATA resource has sha256 {wanted}")
-        programs[key] = by_digest[wanted]
-    return manifest, programs
-
-
-def collect_xess_shaders(rcdata, pins):
-    shaders = []
-    for index, (name, pinned) in enumerate(pins.xess_shaders()):
-        identifier = FIRST_XESS_SHADER_ID + index
-        if digest(rcdata[identifier]) != pinned:
-            reject(f"{RELEASE_DLL_NAME} RCDATA {identifier} ({name})", f"sha256 does not match the generator pin {pinned}")
-        shaders.append((identifier, name, rcdata[identifier]))
-    return shaders
-
-
-SCENEFEED_GROUPS = {
-    "compose": ["ComposeCS", "LumaCS", "AuditCS", "FitCS", "SolveCS", "JudgeCS", "DecideCS",
-                "GameCameraCS", "CoarseCS", "FlowCS", "StayCS", "LayerVoteCS", "LayerTakeCS",
-                "LayerCostCS", "LayerPickCS"],
-    "camera": ["CameraCS"],
-    "depth": ["DepthCS", "DepthMSCS"],
-    "layers": ["CompareCS", "ScreenVS", "CleanPS", "RestorePS"],
-    "seed": ["SeedCS"],
-    "show": ["ShowVS", "ShowPS", "ShowDecodedPS"],
-    "stretch": ["StretchVS", "StretchPS", "EncodePS"],
-    "taa": ["CopyCS"],
-    "view": ["ViewVS", "ViewPS"],
-}
-SCENEFEED_PROGRAMS = {
-    "ComposeCS": ("ComposeCS", "cs_5_0", ("/O3", "/Gis")),
-    "LumaCS": ("LumaCS", "cs_5_0", ("/O3", "/Gis")),
-    "AuditCS": ("AuditCS", "cs_5_0", ("/O3", "/Gis")),
-    "FitCS": ("FitCS", "cs_5_0", ("/O3", "/Gis")),
-    "SolveCS": ("SolveCS", "cs_5_0", ("/O3", "/Gis")),
-    "JudgeCS": ("JudgeCS", "cs_5_0", ("/O3", "/Gis")),
-    "DecideCS": ("DecideCS", "cs_5_0", ("/O3", "/Gis")),
-    "GameCameraCS": ("GameCameraCS", "cs_5_0", ("/O3", "/Gis")),
-    "CoarseCS": ("CoarseCS", "cs_5_0", ("/O3", "/Gis")),
-    "FlowCS": ("FlowCS", "cs_5_0", ("/O3", "/Gis")),
-    "StayCS": ("StayCS", "cs_5_0", ("/O3", "/Gis")),
-    "LayerVoteCS": ("LayerVoteCS", "cs_5_0", ("/O3", "/Gis")),
-    "LayerTakeCS": ("LayerTakeCS", "cs_5_0", ("/O3", "/Gis")),
-    "LayerCostCS": ("LayerCostCS", "cs_5_0", ("/O3", "/Gis")),
-    "LayerPickCS": ("LayerPickCS", "cs_5_0", ("/O3", "/Gis")),
-    "CameraCS": ("main", "cs_5_0", ("/O3",)),
-    "DepthCS": ("main", "cs_5_0", ("/O3", "/D", "READ_MS=0")),
-    "DepthMSCS": ("main", "cs_5_0", ("/O3", "/D", "READ_MS=1")),
-    "CompareCS": ("Compare", "cs_5_0", ()),
-    "ScreenVS": ("ScreenVS", "vs_5_0", ()),
-    "CleanPS": ("CleanPS", "ps_5_0", ()),
-    "RestorePS": ("RestorePS", "ps_5_0", ()),
-    "SeedCS": ("Seed", "cs_5_0", ("/WX",)),
-    "ShowVS": ("ShowVS", "vs_5_0", ()),
-    "ShowPS": ("ShowPS", "ps_5_0", ()),
-    "ShowDecodedPS": ("ShowDecodedPS", "ps_5_0", ()),
-    "StretchVS": ("StretchVS", "vs_5_0", ("/O3",)),
-    "StretchPS": ("StretchPS", "ps_5_0", ("/O3",)),
-    "EncodePS": ("EncodePS", "ps_5_0", ("/O3",)),
-    "CopyCS": ("CopyCS", "cs_5_0", ()),
-    "ViewVS": ("ViewVS", "vs_5_0", ("/O3", "/Gis")),
-    "ViewPS": ("ViewPS", "ps_5_0", ("/O3", "/Gis")),
-}
-# Link order of the DXBC blobs in the pinned release's .rdata.
-SCENEFEED_ORDER = [
-    "CameraCS", "CompareCS", "ScreenVS", "CleanPS", "RestorePS", "ShowVS", "ShowPS", "ShowDecodedPS",
-    "CopyCS", "DepthCS", "DepthMSCS", "ComposeCS", "LumaCS", "AuditCS", "FitCS", "SolveCS", "JudgeCS",
-    "DecideCS", "GameCameraCS", "CoarseCS", "FlowCS", "StayCS", "LayerVoteCS", "LayerTakeCS",
-    "LayerCostCS", "LayerPickCS", "StretchVS", "StretchPS", "EncodePS", "ViewVS", "ViewPS", "SeedCS",
-]
-SCENEFEED_STAGE = {"ps_5_0": 0x50, "vs_5_0": 0x10050, "cs_5_0": 0x50050}
-
-
-def check_dxbc(code, profile):
-    if len(code) < 36 or code[:4] != b"DXBC" or len(code) % 4:
-        reject(RELEASE_DLL_NAME, "SceneFeed DXBC is not 4-byte aligned")
-    size, count = struct.unpack_from("<II", code, 24)
-    if size != len(code) or count > (size - 32) // 4:
-        reject(RELEASE_DLL_NAME, "SceneFeed DXBC has an invalid header")
-    stages = []
-    for offset in struct.unpack_from(f"<{count}I", code, 32):
-        if offset < 32 + 4 * count or offset + 8 > size:
-            reject(RELEASE_DLL_NAME, "SceneFeed DXBC has an invalid chunk offset")
-        kind, length = struct.unpack_from("<4sI", code, offset)
-        if offset + 8 + length > size:
-            reject(RELEASE_DLL_NAME, "SceneFeed DXBC has a truncated chunk")
-        if kind in (b"SHEX", b"SHDR"):
-            if length < 8:
-                reject(RELEASE_DLL_NAME, "SceneFeed DXBC has truncated bytecode")
-            stage, words = struct.unpack_from("<II", code, offset + 8)
-            if words * 4 != length:
-                reject(RELEASE_DLL_NAME, "SceneFeed DXBC has an invalid token count")
-            stages.append(stage)
-    if stages != [SCENEFEED_STAGE[profile]]:
-        reject(RELEASE_DLL_NAME, f"SceneFeed DXBC stage {stages} does not match {profile}")
-
-
-def scene_feed_header_entry(symbol, code):
-    lines = ["    " + ", ".join(f"0x{b:02x}" for b in code[i:i + 16]) + ","
-             for i in range(0, len(code), 16)]
-    return (f"alignas(4) inline constexpr unsigned char {symbol}Bytes[] = {{\n"
-            + "\n".join(lines) + "\n};\n"
-            + f"inline constexpr D3D12_SHADER_BYTECODE {symbol}{{{symbol}Bytes, sizeof({symbol}Bytes)}};\n")
-
-
-def find_scene_feed_blobs(pe):
-    section = pe.section(".rdata")
-    limit = section.raw_offset + section.raw_size
-    found = []
-    position = section.raw_offset
-    while True:
-        start = pe.data.find(b"DXBC", position, limit)
-        if start < 0:
-            break
-        if start % 4 == 0 and start + 36 <= limit:
-            size, count = struct.unpack_from("<II", pe.data, start + 24)
-            if 36 <= size <= 0x100000 and size % 4 == 0 and start + size <= limit and 1 <= count <= 32:
-                offsets = struct.unpack_from(f"<{count}I", pe.data, start + 32)
-                stages = []
-                valid = all(32 + 4 * count <= o and o + 8 <= size for o in offsets)
-                if valid:
-                    for o in offsets:
-                        kind, length = struct.unpack_from("<4sI", pe.data, start + o)
-                        if start + o + 8 + length > start + size:
-                            valid = False
-                            break
-                        if kind in (b"SHEX", b"SHDR") and length >= 8:
-                            stage, words = struct.unpack_from("<II", pe.data, start + o + 8)
-                            if words * 4 != length:
-                                valid = False
-                                break
-                            stages.append(stage)
-                if valid and len(stages) == 1 and stages[0] in SCENEFEED_STAGE.values():
-                    found.append((pe.data[start:start + size], stages[0]))
-        position = start + 4
-    if len(found) != len(SCENEFEED_ORDER):
-        reject(RELEASE_DLL_NAME, f"found {len(found)} SceneFeed DXBC programs, expected {len(SCENEFEED_ORDER)}")
-    return found
-
-
-def find_urp_payload(pe):
-    section = pe.section(".rdata")
-    start = section.raw_offset
-    limit = start + section.raw_size
-    position = start
-    while True:
-        mz = pe.data.find(b"MZ", position, limit)
-        if mz < 0:
-            reject(RELEASE_DLL_NAME, "SceneFeed URP managed payload not found")
-        if mz % 4 == 0 and mz + 0x40 <= limit:
-            lfanew = struct.unpack_from("<I", pe.data, mz + 0x3C)[0]
-            header = mz + lfanew
-            if 0 < lfanew < 0x400 and header + 24 <= limit and pe.data[header:header + 4] == b"PE\0\0":
-                count = struct.unpack_from("<H", pe.data, header + 6)[0]
-                optional_size = struct.unpack_from("<H", pe.data, header + 20)[0]
-                if (header + 24 + optional_size + 40 * count <= limit and
-                        struct.unpack_from("<H", pe.data, header + 24)[0] == 0x10B):
-                    end = 0
-                    valid = count > 0
-                    for index in range(count):
-                        at = header + 24 + optional_size + 40 * index
-                        _, _, raw_size, raw_offset = struct.unpack_from("<IIII", pe.data, at + 8)
-                        if raw_size and (raw_offset < 0x200 or raw_offset + raw_size > limit - mz):
-                            valid = False
-                            break
-                        end = max(end, raw_offset + raw_size)
-                    if valid and end:
-                        return pe.data[mz:mz + end]
-        position = mz + 2
-
-
-def write_scene_feed_inputs(pe, root):
-    blobs = find_scene_feed_blobs(pe)
-    by_symbol = {}
-    for (code, stage), symbol in zip(blobs, SCENEFEED_ORDER):
-        profile = SCENEFEED_PROGRAMS[symbol][1]
-        check_dxbc(code, profile)
-        if stage != SCENEFEED_STAGE[profile]:
-            reject(RELEASE_DLL_NAME, f"SceneFeed {symbol}: stage does not match {profile}")
-        by_symbol[symbol] = code
-    records = {}
-    for group, symbols in SCENEFEED_GROUPS.items():
-        chunks = ["#pragma once\n#include <d3d12.h>\nnamespace scene_feed::dxbc {\n"]
-        for symbol in symbols:
-            code = by_symbol[symbol]
-            chunks.append(scene_feed_header_entry(symbol, code))
-            entry, profile, flags = SCENEFEED_PROGRAMS[symbol]
-            records[symbol] = dict(source=group + ".hlsl", entry=entry, profile=profile,
-                                   flags=list(flags), bytes=len(code), sha256=digest(code))
-            write_bytes(root, f"pregenerated/scene_feed_dxbc/{symbol}.cso", code)
-        write_text(root, f"pregenerated/scene_feed_dxbc/{group}.h", "".join(chunks) + "}\n")
-    manifest = json.dumps({"programs": records}, indent=2) + "\n"
-    write_text(root, "pregenerated/scene_feed_dxbc/manifest.json", manifest)
-    data = find_urp_payload(pe)
-    lines = ["#pragma once", "namespace scene_feed::unity_screen {",
-             "inline constexpr unsigned char kUrpAssembly[] = {"]
-    for pos in range(0, len(data), 24):
-        lines.append(",".join(map(str, data[pos:pos + 24])) + ",")
-    lines += ["};", "}"]
-    write_text(root, "pregenerated/scene_feed_urp/urp_payload.h", "\n".join(lines) + "\n")
-    write_bytes(root, "pregenerated/scene_feed_urp/SceneFeed.Urp.dll", data)
-
-
-def write_dlss5_inputs(rcdata, root, pins):
-    header = ["#pragma once", "// Generated by generate_dlss5_vk_shaders.py from dlss5.cpp's kShader; do not edit.",
-              "// Resource ids of the passes in the packed dlss5_vk group (dlss5_vk.packed.h).",
-              "#include <cstdint>", "namespace dlss5::vulkan::spirv {"]
-    rc = ["#include <windows.h>", "LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL"]
-    for resource, (name, (entry, kind, storage, game, pinned)) in enumerate(pins.dlss5_variants().items(),
-                                                                              FIRST_DLSS5_SHADER_ID):
-        data = rcdata[resource]
-        if digest(data).upper() != pinned.upper():
-            reject(f"{RELEASE_DLL_NAME} RCDATA {resource} ({name})", f"sha256 does not match the generator pin {pinned}")
-        write_bytes(root, f"pregenerated/dlss5_vk/{name}.spv", data)
-        header.append(f"inline constexpr uint32_t {name} = {resource};")
-        rc.append(f'{resource} RCDATA "{PLACEHOLDER}/dlss5_vk/{name}.spv"')
-    header.append("}")
-    write_text(root, "pregenerated/dlss5_vk_spirv.h", "\n".join(header) + "\n")
-    write_text(root, "pregenerated/dlss5_vk_spirv.rc.in", "\n".join(rc) + "\n")
 
 
 def write_ampere_inputs(pe, rcdata, root):
@@ -787,207 +296,36 @@ def write_ampere_inputs(pe, rcdata, root):
     write_text(root, "native-cache-additional/additional-resources.json", resources_text)
 
 
-def write_xess_inputs(rcdata, root, pins):
-    manifest, xess_programs = collect_xess_programs(rcdata, pins)
+def write_xess_program_inputs(rcdata, root):
+    manifest = rcdata[XESS_MANIFEST_ID]
+    by_digest = {digest(rcdata[identifier]): rcdata[identifier]
+                 for identifier in range(FIRST_XESS_PROGRAM_ID, FIRST_XESS_PROGRAM_ID + XESS_PROGRAM_IDS)}
     write_bytes(root, "xess-programs/programs/programs.tsv", manifest)
-    for key, data in xess_programs.items():
-        write_bytes(root, f"xess-programs/programs/{key}.dxil", data)
-    shaders = collect_xess_shaders(rcdata, pins)
-    for _, name, data in shaders:
-        write_bytes(root, f"pregenerated/xess_shaders/{name}.dxil", data)
-    write_text(root, "pregenerated/embedded_xess_shaders.generated.h", format_xess_shader_header(shaders))
-    write_text(root, "pregenerated/embedded_xess_shaders.rc.in",
-               resource_script([(identifier, f"xess_shaders/{name}.dxil") for identifier, name, _ in shaders]))
-    write_bytes(root, "pregenerated/xess_cuda/xefg_cuda_layers.fatbin", rcdata[CUDA_FATBIN_ID])
-    write_text(root, "pregenerated/embedded_xefg_cuda.generated.h", format_cuda_header(rcdata[CUDA_FATBIN_ID]))
-    write_text(root, "pregenerated/embedded_xefg_cuda.rc.in",
-               resource_script([(CUDA_FATBIN_ID, "xess_cuda/xefg_cuda_layers.fatbin")]))
+    for line in manifest.decode("ascii").splitlines():
+        key, wanted = line.split("\t")
+        if wanted not in by_digest:
+            reject(f"{RELEASE_DLL_NAME} program {key}", f"no RCDATA resource has sha256 {wanted}")
+        write_bytes(root, f"xess-programs/programs/{key}.dxil", by_digest[wanted])
 
 
-def write_xvk_inputs(pe, rcdata, root, pins):
+def write_xvk_inputs(pe, rcdata, root, native):
     rows, bindings = find_xvk_table(pe)
     for key, resource, _, _, _, _, _ in rows:
         write_bytes(root, f"pregenerated/xvk/{key}.spv", rcdata[resource])
     write_text(root, "pregenerated/embedded_xvk_programs.generated.h",
-               format_xvk_header(pins.xvk_manifest(), rows, bindings))
+               format_xvk_header(xvk_manifest(native), rows, bindings))
     write_text(root, "pregenerated/embedded_xvk_programs.rc.in",
                resource_script([(resource, f"xvk/{key}.spv") for key, resource, _, _, _, _, _ in rows]))
 
 
-def write_spirv_inputs(pe, root, pins):
-    input_copy, taken = find_input_copy(pe, pins.input_copy())
-    for target, blob in input_copy.items():
-        write_bytes(root, f"pregenerated/vk_input_copy_{target}.spv", blob)
-    write_text(root, "pregenerated/vk_input_copy_spv.h", input_copy_header_text(input_copy))
-    shaders = pins.hair_shaders()
-    hair, hair_taken = find_hair_shaders(pe, shaders)
-    taken |= hair_taken
-    for array, blob in hair.items():
-        write_bytes(root, f"pregenerated/rtx_hair/{array}.spv", blob)
-    write_text(root, "pregenerated/rtxhair_vk_shaders.h", hair_header_text(shaders, hair))
-    for mode, blob in enumerate(find_overlay(pe, taken, pins.overlay_header()), 1):
-        write_bytes(root, f"pregenerated/ui_color_{mode}.spv", blob)
-
-
-def build_outputs(pe, root, pins):
+def extract_external(zip_path, output, native):
+    data = read_release_dll(zip_path)
+    pe = PE(data)
     rcdata = collect_rcdata(pe)
-    write_ampere_inputs(pe, rcdata, root)
-    write_xess_inputs(rcdata, root, pins)
-    write_xvk_inputs(pe, rcdata, root, pins)
-    write_spirv_inputs(pe, root, pins)
-    write_scene_feed_inputs(pe, root)
-    write_dlss5_inputs(rcdata, root, pins)
-    write_text(root, "release.sha256", f"{RELEASE_ZIP_SHA256}  MFGUnlocker-{RELEASE_VERSION}.zip\n"
-                                      f"{RELEASE_DLL_SHA256}  {RELEASE_DLL_NAME}\n")
-
-def verify_scene_feed(root):
-    manifest = json.loads((root / "pregenerated/scene_feed_dxbc/manifest.json").read_text(encoding="ascii"))
-    programs = manifest["programs"]
-    expected = {symbol for symbols in SCENEFEED_GROUPS.values() for symbol in symbols}
-    if set(programs) != expected:
-        reject(root / "pregenerated/scene_feed_dxbc/manifest.json", "SceneFeed shader set differs from the source programs")
-    for name, info in programs.items():
-        path = root / f"pregenerated/scene_feed_dxbc/{name}.cso"
-        expect_digest(path, info["sha256"])
-        if path.stat().st_size != info["bytes"]:
-            reject(path, f"is {path.stat().st_size} bytes, the manifest says {info['bytes']}")
-    payload = root / "pregenerated/scene_feed_urp/SceneFeed.Urp.dll"
-    if not payload.is_file() or payload.read_bytes()[:2] != b"MZ":
-        reject(payload, "is not the embedded managed assembly")
-
-
-def verify_dlss5(root, pins):
-    for resource, (name, (_, _, _, _, pinned)) in enumerate(pins.dlss5_variants().items(),
-                                                             FIRST_DLSS5_SHADER_ID):
-        path = root / f"pregenerated/dlss5_vk/{name}.spv"
-        expect_digest(path, pinned)
-        if path.read_bytes()[:4] != SPIRV_MAGIC:
-            reject(path, "is not a SPIR-V module")
-
-
-def verify_pinned_files(root):
-    for relative, expected in OUTPUT_PINS.items():
-        expect_digest(root / relative, expected)
-
-
-def verify_sources(native):
-    for relative, expected in SOURCE_PINS.items():
-        path = native / relative
-        if not path.is_file():
-            reject(path, "missing")
-        actual = digest(path.read_bytes().replace(b"\r\n", b"\n"))
-        if actual != expected:
-            reject(path, f"sha256 {actual} does not match {expected}: the pre-built shader output extracted from the "
-                         "release was made from another source, and Linux cannot compile this one")
-
-
-def listed_kernels(root):
-    listed = {}
-    for relative in ("native-cache/ampere_native_manifest.inc", "native-cache-3109/ampere_native_manifest.inc"):
-        text = (root / relative).read_text(encoding="utf-8")
-        for fatbin, size in re.findall(r'\{"[0-9A-F]{64}", "([0-9A-F]{64})", ([0-9]+)u\}', text):
-            listed[fatbin] = int(size)
-    resources = json.loads((root / "native-cache-additional/additional-resources.json").read_text(encoding="utf-8"))
-    for resource in resources["resources"]:
-        listed[resource["sha256"]] = resource["bytes"]
-    return listed
-
-
-def verify_kernels(root):
-    wanted = listed_kernels(root)
-    for sha, size in wanted.items():
-        path = root / "kernels" / f"{sha}.fatbin"
-        expect_digest(path, sha)
-        if path.stat().st_size != size:
-            reject(path, f"is {path.stat().st_size} bytes, the manifest says {size}")
-    present = {path.stem for path in (root / "kernels").iterdir()}
-    if present != set(wanted):
-        reject(root / "kernels", f"holds {sorted(present ^ set(wanted))[:3]} that no manifest lists or is missing them")
-
-
-def verify_xess_programs(root, pins):
-    directory = root / "xess-programs/programs"
-    expect_digest(directory / "programs.tsv", pins.xess_manifest())
-    for line in (directory / "programs.tsv").read_text(encoding="ascii").splitlines():
-        key, wanted = line.split("\t")
-        expect_digest(directory / f"{key}.dxil", wanted)
-
-
-def verify_xess_shaders(root, pins):
-    for name, pinned in pins.xess_shaders():
-        expect_digest(root / f"pregenerated/xess_shaders/{name}.dxil", pinned)
-    expect_digest(root / "pregenerated/xess_cuda/xefg_cuda_layers.fatbin", RELEASE_CUDA_FATBIN_SHA256)
-
-
-def verify_xvk(root):
-    header = (root / "pregenerated/embedded_xvk_programs.generated.h").read_text(encoding="utf-8")
-    bindings = [int(binding) for binding, _ in re.findall(r"\{([0-9]+), ([0-9]+)\},", header)]
-    rows = re.findall(r'\{"([0-9a-f]{64})", ([0-9]+), "([0-9a-f]{64})", ([0-9]+), [0-9]+, ([0-9]+), ([0-9]+)\},', header)
-    if len(rows) != 83:
-        reject(root / "pregenerated/embedded_xvk_programs.generated.h", f"lists {len(rows)} programs, expected 83")
-    for key, _, spirv, size, first, count in rows:
-        path = root / f"pregenerated/xvk/{key}.spv"
-        expect_digest(path, spirv)
-        if path.stat().st_size != int(size):
-            reject(path, f"is {path.stat().st_size} bytes, the program table says {size}")
-        declared = set(bindings[int(first):int(first) + int(count)])
-        if declared != spirv_bindings(path.read_bytes()):
-            reject(path, "SPIR-V bindings differ from the program table")
-
-
-def verify_shader_blobs(root, pins):
-    for target, pinned in pins.input_copy().items():
-        expect_digest(root / f"pregenerated/vk_input_copy_{target}.spv", pinned)
-    shaders = pins.hair_shaders()
-    hair = {}
-    for _, array, _, pin in shaders:
-        path = root / f"pregenerated/rtx_hair/{array}.spv"
-        expect_digest(path, pin)
-        hair[array] = path.read_bytes()
-    header = root / "pregenerated/rtxhair_vk_shaders.h"
-    if not header.is_file() or header.read_text(encoding="ascii") != hair_header_text(shaders, hair):
-        reject(header, "does not reproduce the universal hair header from its pinned SPIR-V")
-    blobs = [(root / f"pregenerated/ui_color_{mode}.spv").read_bytes() for mode in (1, 2, 3)]
-    if digest(overlay_header_text(blobs).encode()).upper() != pins.overlay_header().upper():
-        reject(root / "pregenerated/ui_color_1.spv", "the three overlay SPIR-V files do not reproduce the overlay_color_spv.h pin")
-
-
-def verify_release_record(root):
-    expected = (f"{RELEASE_ZIP_SHA256}  MFGUnlocker-{RELEASE_VERSION}.zip\n{RELEASE_DLL_SHA256}  {RELEASE_DLL_NAME}\n")
-    path = root / "release.sha256"
-    if not path.is_file() or path.read_text(encoding="utf-8") != expected:
-        reject(path, f"does not record the {RELEASE_VERSION} release zip and DLL")
-
-
-def verify(root, native):
-    pins = RepoPins(native)
-    verify_release_record(root)
-    verify_pinned_files(root)
-    verify_xess_programs(root, pins)
-    verify_xess_shaders(root, pins)
-    verify_shader_blobs(root, pins)
-    verify_kernels(root)
-    verify_xvk(root)
-    verify_scene_feed(root)
-    verify_dlss5(root, pins)
-    verify_sources(native)
-
-def extract(zip_path, output, native):
-    pe = PE(read_release_dll(zip_path))
-    partial = output.with_name(output.name + f".partial-{os.getpid()}")
-    shutil.rmtree(partial, ignore_errors=True)
-    try:
-        build_outputs(pe, partial, RepoPins(native))
-        verify(partial, native)
-        output.parent.mkdir(parents=True, exist_ok=True)
-        partial.rename(output)
-    finally:
-        shutil.rmtree(partial, ignore_errors=True)
-
-
-def pinned_candidates(root):
-    suffixes = (".inc", ".json", ".h", ".in", ".dll")
-    return sorted(str(path.relative_to(root)) for path in root.rglob("*") if path.is_file() and path.suffix in suffixes)
+    write_ampere_inputs(pe, rcdata, output)
+    write_xess_program_inputs(rcdata, output)
+    write_xvk_inputs(pe, rcdata, output, native)
+    print(f"extracted third-party inputs from {zip_path} to {output}")
 
 
 def save_release_dll(zip_path, output):
@@ -996,34 +334,19 @@ def save_release_dll(zip_path, output):
     output.write_bytes(data)
 
 
-def print_pins(root):
-    for relative in pinned_candidates(root):
-        print(f'    "{relative}": "{digest_of(root / relative)}",')
-
-
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=("extract", "verify", "pins", "release-dll"))
-    parser.add_argument("--zip", type=Path)
-    parser.add_argument("--inputs", type=Path)
+    parser.add_argument("command", choices=("external", "release-dll"))
+    parser.add_argument("--zip", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--native", type=Path, default=Path(__file__).resolve().parents[2] / "source" / "native")
-    parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     try:
-        if args.command == "extract":
-            if args.zip is None or args.inputs is None:
-                parser.error("extract needs --zip and --inputs")
-            extract(args.zip, args.inputs, args.native)
-            print(f"extracted and verified {args.inputs}")
-        elif args.command == "verify":
-            verify(args.inputs, args.native)
-            print(f"verified {args.inputs}")
-        elif args.command == "release-dll":
-            if args.zip is None or args.output is None:
-                parser.error("release-dll needs --zip and --output")
-            save_release_dll(args.zip, args.output)
+        if args.command == "external":
+            extract_external(args.zip, args.output, args.native)
         else:
-            print_pins(args.inputs)
+            save_release_dll(args.zip, args.output)
+        print(f"wrote {args.output}")
     except InputError as error:
         print(f"error: {error}", file=sys.stderr)
         sys.exit(1)

@@ -5,7 +5,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/environment.sh"
 
 print_versions
 resolve_sdk_roots
-ensure_inputs
+build_inputs
 
 
 cmake -G Ninja -S "$native" -B "$build" \
